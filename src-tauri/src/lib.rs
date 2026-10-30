@@ -15922,6 +15922,82 @@ fn suggestion_workspace_path(session_id: &str) -> Option<String> {
         .filter(|directory| !directory.trim().is_empty())
 }
 
+// ===================== ZCode app-server 发送通道 =====================
+// 协议调查记录：workflow/ZCode-appserver-发送通道/research/appserver-protocol-research.md
+// 换行分隔 JSON 的 JSON-RPC；服务器反向请求必须应答，否则 -32003 超时连坐。
+
+const ZCODE_APPSERVER_RESUME_TIMEOUT_SECS: u64 = 30;
+const ZCODE_APPSERVER_TURN_START_WAIT_SECS: u64 = 30;
+
+/// 出站请求帧。
+fn zcode_appserver_request_frame(id: u64, method: &str, params: &Value) -> String {
+    serde_json::to_string(&json!({ "id": id, "method": method, "params": params }))
+        .unwrap_or_default()
+}
+
+/// runtime preferences 的标准应答（runtime-materialization 与 user-execution 同 schema，
+/// 实测：此对象不接受 modelSelection，模型在 session/send 参数里）。
+fn zcode_appserver_runtime_prefs() -> Value {
+    json!({
+        "askUserQuestionAutoResolutionEnabled": false,
+        "nativeSearchEnhancementsEnabled": false,
+        "toolSearchMode": "off",
+        "memoryEnabled": false,
+        "modelContextBudgetStrategy": "legacy",
+    })
+}
+
+/// 对未知或鉴权类反向请求的拒绝应答帧。
+fn zcode_appserver_error_frame(id: &Value, message: &str) -> String {
+    serde_json::to_string(&json!({
+        "id": id,
+        "error": { "code": -32000, "message": message },
+    }))
+    .unwrap_or_default()
+}
+
+/// 入站消息分类：响应（id 无 method）、服务器反向请求（id + method）、通知（method 无 id）。
+#[derive(Debug)]
+enum ZcodeAppserverInbound<'a> {
+    Response(u64),
+    ServerRequest(&'a str),
+    Notification(&'a str),
+}
+
+fn classify_appserver_inbound(value: &Value) -> Option<ZcodeAppserverInbound<'_>> {
+    let method = value.get("method").and_then(Value::as_str);
+    match (value.get("id"), method) {
+        // 反向请求的 id 可以是字符串（server-1），只看 id 与 method 同时存在。
+        (Some(_), Some(method)) => Some(ZcodeAppserverInbound::ServerRequest(method)),
+        (Some(_), None) => value.get("id").and_then(Value::as_u64).map(ZcodeAppserverInbound::Response),
+        (None, Some(method)) => Some(ZcodeAppserverInbound::Notification(method)),
+        (None, None) => None,
+    }
+}
+
+/// session/send 参数组装。modelSelection 为 None 时省略，交给会话默认。
+fn zcode_appserver_send_params(session_key: &str, content: &str, model_selection: Option<Value>) -> Value {
+    let mut params = json!({ "sessionId": session_key, "content": content });
+    if let Some(model_selection) = model_selection {
+        params["modelSelection"] = model_selection;
+    }
+    params
+}
+
+/// 回显会话自己的模型三元组（model_usage 最近一行）；查不到返回 None。
+fn zcode_session_model_selection(session_key: &str) -> Option<Value> {
+    let db_path = zcode_db_path()?;
+    let connection = open_readonly_sqlite(&db_path, ZCODE_SQLITE_BUSY_TIMEOUT_MS)?;
+    let (provider_id, model_id) = connection
+        .query_row(
+            "select provider_id, model_id from model_usage where session_id = ?1 order by rowid desc limit 1",
+            rusqlite::params![session_key],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .ok()?;
+    Some(json!({ "providerId": provider_id, "modelId": model_id }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -20998,5 +21074,56 @@ mod tests {
         assert_eq!(parsed["chosen"], "B");
         assert_eq!(parsed["outcome"], "failed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zcode_appserver_client_contract() {
+        // 请求帧
+        let frame = zcode_appserver_request_frame(7, "session/send", &json!({"sessionId":"s1","content":"继续"}));
+        let parsed: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(parsed["id"], 7);
+        assert_eq!(parsed["method"], "session/send");
+        assert_eq!(parsed["params"]["content"], "继续");
+
+        // runtime preferences：schema 齐全且不带模型（模型只进 send）
+        let prefs = zcode_appserver_runtime_prefs();
+        assert_eq!(prefs["toolSearchMode"], "off");
+        assert_eq!(prefs["modelContextBudgetStrategy"], "legacy");
+        assert_eq!(prefs["nativeSearchEnhancementsEnabled"], false);
+        assert!(prefs.get("modelSelection").is_none());
+
+        // 拒绝应答帧
+        let err_frame = zcode_appserver_error_frame(&json!("server-9"), "agentwatcher: unsupported");
+        let err_parsed: Value = serde_json::from_str(&err_frame).unwrap();
+        assert_eq!(err_parsed["id"], "server-9");
+        assert!(err_parsed["error"]["code"].as_i64() == Some(-32000));
+
+        // 入站分类：响应 / 服务器请求 / 通知
+        match classify_appserver_inbound(&json!({"id": 3, "result": {"accepted": true}})) {
+            Some(ZcodeAppserverInbound::Response(3)) => {}
+            other => panic!("response misclassified: {other:?}"),
+        }
+        match classify_appserver_inbound(&json!({"id": "server-1", "method": "session/requestRuntimePreferences", "params": {}})) {
+            Some(ZcodeAppserverInbound::ServerRequest("session/requestRuntimePreferences")) => {}
+            other => panic!("server request misclassified: {other:?}"),
+        }
+        match classify_appserver_inbound(&json!({"method": "session/event", "params": {}})) {
+            Some(ZcodeAppserverInbound::Notification("session/event")) => {}
+            other => panic!("notification misclassified: {other:?}"),
+        }
+        assert!(classify_appserver_inbound(&json!({"foo": 1})).is_none());
+
+        // send 参数：带与不带 modelSelection
+        let with = zcode_appserver_send_params(
+            "sess_a",
+            "hi",
+            Some(json!({"providerId": "account:p", "modelId": "GLM-5.3"})),
+        );
+        assert_eq!(with["modelSelection"]["modelId"], "GLM-5.3");
+        let without = zcode_appserver_send_params("sess_b", "hi", None);
+        assert!(without.get("modelSelection").is_none());
+
+        // 模型回显：不存在的会话返回 None
+        assert!(zcode_session_model_selection("no-such-session").is_none());
     }
 }
