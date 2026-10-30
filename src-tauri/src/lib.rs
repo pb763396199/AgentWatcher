@@ -15902,7 +15902,7 @@ fn send_zcode_message(
     }
 
     let workspace = suggestion_workspace_path(&id).unwrap_or_default();
-    send_zcode_message_blocking(session_key, &workspace, &text)?;
+    dispatch_zcode_message(session_key, &workspace, &text)?;
 
     // 发送成功：用户手动动作解除熔断，并立刻让前端重扫让卡片状态流转。
     if let Ok(mut runtime) = suggestion_runtime().lock() {
@@ -15928,6 +15928,8 @@ fn suggestion_workspace_path(session_id: &str) -> Option<String> {
 
 const ZCODE_APPSERVER_RESUME_TIMEOUT_SECS: u64 = 30;
 const ZCODE_APPSERVER_TURN_START_WAIT_SECS: u64 = 30;
+/// 回合在 app-server 进程里执行，客户端必须等模型动起来才能退出。
+const ZCODE_APPSERVER_TURN_COMPLETION_WAIT_SECS: u64 = 240;
 
 /// 出站请求帧。
 fn zcode_appserver_request_frame(id: u64, method: &str, params: &Value) -> String {
@@ -15984,18 +15986,283 @@ fn zcode_appserver_send_params(session_key: &str, content: &str, model_selection
     params
 }
 
+/// 阻塞式 app-server 客户端：spawn zcode.cjs app-server --stdio，读线程三分派。
+struct ZcodeAppserverClient {
+    child: std::process::Child,
+    stdin: std::sync::Arc<Mutex<std::process::ChildStdin>>,
+    pending: std::sync::Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
+    next_id: u64,
+    turn_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 回合报错事件的消息（payload.error.message），快速失败用。
+    turn_error: std::sync::Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for ZcodeAppserverClient {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl ZcodeAppserverClient {
+    fn spawn_client() -> Result<Self, String> {
+        use std::io::{BufRead, BufReader, Write};
+
+        let exe = resolve_zcode_exe()?;
+        let cjs = zcode_cjs_path(&exe);
+        if !cjs.is_file() {
+            return Err("ZCode 安装目录里没有 resources\\glm\\zcode.cjs".to_string());
+        }
+        let mut command = std::process::Command::new(&exe);
+        command
+            .arg(&cjs)
+            .args(["app-server", "--stdio", "--surface", "desktop"])
+            .env("ELECTRON_RUN_AS_NODE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().map_err(|error| format!("无法启动 ZCode app-server：{error}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "拿不到 app-server stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "拿不到 app-server stdout".to_string())?;
+
+        let stdin = std::sync::Arc::new(Mutex::new(stdin));
+        let pending: std::sync::Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>> =
+            std::sync::Arc::new(Mutex::new(HashMap::new()));
+        let turn_started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let turn_error: std::sync::Arc<Mutex<Option<String>>> = std::sync::Arc::new(Mutex::new(None));
+
+        let reader_stdin = std::sync::Arc::clone(&stdin);
+        let reader_pending = std::sync::Arc::clone(&pending);
+        let reader_turn = std::sync::Arc::clone(&turn_started);
+        let reader_error = std::sync::Arc::clone(&turn_error);
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                match classify_appserver_inbound(&value) {
+                    Some(ZcodeAppserverInbound::Response(id)) => {
+                        if let Some(sender) = reader_pending.lock().ok().and_then(|mut map| map.remove(&id)) {
+                            let _ = sender.send(value);
+                        }
+                    }
+                    Some(ZcodeAppserverInbound::ServerRequest(method)) => {
+                        eprintln!("zcode app-server inbound request: {method}");
+                        let id = value.get("id").cloned().unwrap_or(Value::Null);
+                        let reply = if method == "session/requestRuntimePreferences" {
+                            serde_json::to_string(&json!({ "id": id, "result": zcode_appserver_runtime_prefs() }))
+                                .unwrap_or_default()
+                        } else {
+                            zcode_appserver_error_frame(&id, "agentwatcher: unsupported interaction")
+                        };
+                        if let Ok(mut stdin) = reader_stdin.lock() {
+                            let _ = stdin.write_all(reply.as_bytes());
+                            let _ = stdin.write_all(b"\n");
+                        }
+                    }
+                    Some(ZcodeAppserverInbound::Notification(method)) => {
+                        if method == "session/event" {
+                            eprintln!(
+                                "zcode app-server event: {}",
+                                serde_json::to_string(&value.pointer("/params/payload").cloned().unwrap_or(Value::Null))
+                                    .unwrap_or_default()
+                                    .chars()
+                                    .take(600)
+                                    .collect::<String>()
+                            );
+                            if let Some(error) = value.pointer("/params/payload/error") {
+                                if let Some(message) = error.get("message").and_then(Value::as_str) {
+                                    if let Ok(mut slot) = reader_error.lock() {
+                                        slot.get_or_insert_with(|| message.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        // turn 启动事件：payload 带 executionStartedAt。
+                        if value.pointer("/params/payload/executionStartedAt").is_some() {
+                            reader_turn.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        });
+
+        Ok(Self {
+            child,
+            stdin,
+            pending,
+            next_id: 1,
+            turn_started,
+            turn_error,
+        })
+    }
+
+    fn request(&mut self, method: &str, params: Value, timeout: std::time::Duration) -> Result<Value, String> {
+        use std::io::Write;
+        let id = self.next_id;
+        self.next_id += 1;
+        let (sender, receiver) = mpsc::channel();
+        {
+            let Ok(mut pending) = self.pending.lock() else {
+                return Err("app-server 客户端状态不可用".to_string());
+            };
+            pending.insert(id, sender);
+        }
+        let frame = zcode_appserver_request_frame(id, method, &params);
+        {
+            let Ok(mut stdin) = self.stdin.lock() else {
+                return Err("app-server stdin 不可用".to_string());
+            };
+            stdin
+                .write_all(frame.as_bytes())
+                .and_then(|_| stdin.write_all(b"\n"))
+                .map_err(|error| format!("写入 app-server 失败：{error}"))?;
+        }
+        let response = receiver
+            .recv_timeout(timeout)
+            .map_err(|_| format!("ZCode app-server 请求超时：{method}"))?;
+        if let Some(error) = response.get("error") {
+            let message = error.get("message").and_then(Value::as_str).unwrap_or("unknown");
+            return Err(format!("ZCode app-server {method} 失败：{message}"));
+        }
+        Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    }
+}
+
+/// 经 app-server 通道把一条消息发进会话并确认回合启动。
+fn zcode_appserver_send(session_key: &str, content: &str) -> Result<(), String> {
+    let mut client = ZcodeAppserverClient::spawn_client()?;
+    // 让服务器重读磁盘上的 provider 注册表：账号级 Provider（account:…）
+    // 不刷会报 provider_not_found（实测）。
+    let _ = client.request("provider/refreshRegistry", json!({}), std::time::Duration::from_secs(10));
+    client.request(
+        "session/resume",
+        json!({ "sessionId": session_key }),
+        std::time::Duration::from_secs(ZCODE_APPSERVER_RESUME_TIMEOUT_SECS),
+    )?;
+    client.request(
+        "session/subscribe",
+        json!({ "sessionId": session_key, "deliveryKind": "desktop-continuous" }),
+        std::time::Duration::from_secs(10),
+    )?;
+    let model_selection = zcode_session_model_selection(session_key);
+    if model_selection.is_none() {
+        eprintln!("zcode app-server: model_usage 无该会话行，send 不带 modelSelection");
+    }
+    client.request(
+        "session/send",
+        zcode_appserver_send_params(session_key, content, model_selection),
+        std::time::Duration::from_secs(20),
+    )?;
+    // 回合跑在 app-server 进程里：客户端退出会连坐杀死回合，必须等模型
+    // 真正动起来（会话库出现新的模型调用行）才返回。错误事件快速失败。
+    let send_started_ms = current_time_ms();
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(ZCODE_APPSERVER_TURN_COMPLETION_WAIT_SECS);
+    loop {
+        if let Some(error) = client.turn_error.lock().ok().and_then(|slot| slot.clone()) {
+            return Err(format!("ZCode 回合失败：{error}"));
+        }
+        if zcode_session_has_model_activity_since(session_key, send_started_ms) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("发送被接受但模型迟迟未动（4 分钟）".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+    }
+}
+
+/// 会话在给定时刻之后是否出现过模型调用（model_usage.started_at）。
+fn zcode_session_has_model_activity_since(session_key: &str, since_ms: u64) -> bool {
+    let Some(db_path) = zcode_db_path() else {
+        return false;
+    };
+    let Some(connection) = open_readonly_sqlite(&db_path, ZCODE_SQLITE_BUSY_TIMEOUT_MS) else {
+        return false;
+    };
+    connection
+        .query_row(
+            "select count(*) from model_usage where session_id = ?1 and started_at >= ?2",
+            rusqlite::params![session_key, since_ms.saturating_sub(2_000) as i64],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count > 0)
+        .unwrap_or(false)
+}
+
+/// 双通道调度：优先 app-server，失败降级 CLI；两条都失败时报两侧原因。
+fn dispatch_zcode_message(session_key: &str, workspace_path: &str, text: &str) -> Result<(), String> {
+    match zcode_appserver_send(session_key, text) {
+        Ok(()) => Ok(()),
+        Err(appserver_error) => {
+            eprintln!("zcode app-server channel failed, falling back to CLI: {appserver_error}");
+            send_zcode_message_blocking(session_key, workspace_path, text).map_err(|cli_error| {
+                format!("app-server 通道失败（{appserver_error}）；CLI 通道也失败（{cli_error}）")
+            })
+        }
+    }
+}
+
 /// 回显会话自己的模型三元组（model_usage 最近一行）；查不到返回 None。
 fn zcode_session_model_selection(session_key: &str) -> Option<Value> {
     let db_path = zcode_db_path()?;
     let connection = open_readonly_sqlite(&db_path, ZCODE_SQLITE_BUSY_TIMEOUT_MS)?;
-    let (provider_id, model_id) = connection
+    let (provider_id, model_id, variant) = connection
         .query_row(
-            "select provider_id, model_id from model_usage where session_id = ?1 order by rowid desc limit 1",
+            "select provider_id, model_id, variant from model_usage where session_id = ?1 order by rowid desc limit 1",
             rusqlite::params![session_key],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
         )
         .ok()?;
-    Some(json!({ "providerId": provider_id, "modelId": model_id }))
+    // 账号级 Provider 以凭据库的当前值为准：会话里存的可能是旧套餐的 id
+    // （实测 individual 换 team 后旧 id 报 provider_not_found）。
+    let provider_id = zcode_active_account_provider().unwrap_or(provider_id);
+    // claude 系模型不带 reasoningLevel 会报 invalid_model_request（实测），
+    // model_usage 的 variant 列就是该会话实际使用的推理档，原样回显。
+    let mut selection = json!({ "providerId": provider_id, "modelId": model_id });
+    if let Some(reasoning_level) = variant.filter(|text| !text.trim().is_empty()) {
+        selection["options"] = json!({ "reasoningLevel": reasoning_level });
+    }
+    Some(selection)
+}
+
+/// 从 ~/.zcode/v2/credentials.json 的扁平键里取当前账号级 Provider id。
+/// 只读键名不读值，不碰凭据内容。
+fn zcode_active_account_provider() -> Option<String> {
+    let credentials = std::env::home_dir()
+        .map(|home| home.join(".zcode").join("v2").join("credentials.json"))?;
+    let text = std::fs::read_to_string(credentials).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let keys = value.as_object()?;
+    let key = keys.keys().find(|key| key.starts_with("account-provider:coding-plan:account:"))?;
+    // 形如 account-provider:coding-plan:account:bigmodel-team-coding-plan:account:…:api-key
+    let parts: Vec<&str> = key.split(':').collect();
+    let provider_kind = parts.get(3)?;
+    Some(format!("account:{provider_kind}"))
 }
 
 #[cfg(test)]
@@ -21125,5 +21392,25 @@ mod tests {
 
         // 模型回显：不存在的会话返回 None
         assert!(zcode_session_model_selection("no-such-session").is_none());
+    }
+
+    #[test]
+    #[ignore = "live: 真机往返，消耗一次模型调用，显式 --ignored 执行"]
+    fn zcode_appserver_live_pilot_roundtrip() {
+        let outcome = zcode_appserver_send(
+            "sess_fd04c208-e2d0-448a-8995-b44a39cd25fd",
+            "请只回复四个字：RUST通道OK",
+        );
+        assert!(outcome.is_ok(), "live send failed: {outcome:?}");
+    }
+
+    #[test]
+    #[ignore = "live: 桌面 GLM-5.3 会话真机往返，消耗一次模型调用"]
+    fn zcode_appserver_live_desktop_roundtrip() {
+        let outcome = zcode_appserver_send(
+            "session_45ec10e84429c65ad62778409cf81046",
+            "请只回复四个字：桌面通道OK",
+        );
+        assert!(outcome.is_ok(), "live desktop send failed: {outcome:?}");
     }
 }
