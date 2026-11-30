@@ -1,7 +1,7 @@
 ---
 name: agentwatcher
-description: 通过 AgentWatcher CLI 开启、接续和测试持久任务：登记已讨论的 roadmap、领取节点、提交 handoff、读取通知并等待人工确认；也可查询本机 AI 会话、用量、导出接续上下文和生成建议回复。用户说用 AgentWatcher 开任务、沿路线施工、测试工作流或查看会话时使用。
-version: 7
+description: 通过 AgentWatcher CLI 开启、接续和测试持久任务：登记已讨论的 roadmap、领取节点、提交 handoff、读取通知并等待人工确认；也可查询本机 AI 会话、用量、导出接续上下文、生成建议回复和生成图片。用户说用 AgentWatcher 开任务、沿路线施工、测试工作流、查看会话或生成图片时使用。
+version: 8
 ---
 
 # AgentWatcher 任务执行与会话查询
@@ -32,6 +32,7 @@ version: 7
 `agentwatcher-cli workflow watch --project <id> --after <cursor> --wait-ms 30000` 读取增量事件。
 Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；所有批准、暂停、退回、恢复和下游授权都走 `apply`。
 工作流命令会按需唤起后台服务；原有 session 查询继续只读本地数据。
+服务健康与启停单独走 `agentwatcher-cli service status` / `agentwatcher-cli service start` / `agentwatcher-cli service stop`：status 不创建数据、不启动服务；工作流请求会按需唤起，日常不需要手动 start。
 
 每次写请求使用新的 requestId；仅重试同一请求时复用原 ID 和完全相同内容。
 保管 node.claim 返回的执行 token，开工、修改范围和交付前查询通知。
@@ -50,6 +51,7 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 - 要把某个会话的上下文导出来，交给新的会话接续。
 - 想读另一台电脑上的 AI 会话：先 SSH 到那台机器，在远端跑同一套 CLI（见「跨机器读取」）。
 - 想替某个会话拟一条下一句话（建议回复），由用户决定发不发送。
+- 想生成一张图片（UI 稿、示意图、素材），而当前 agent 自己没有生图通道。
 - 想通过调技能开启或接续持久任务、按已确认路线施工，或在隔离目录验收任务流程。
 
 ## 命令
@@ -62,9 +64,18 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 | `agentwatcher-cli handoff export <id>` | 导出接续上下文 Markdown |
 | `agentwatcher-cli suggest prompt <id>` | 只组装上下文与提示词，不调模型、不写盘，用来核对建议依据 |
 | `agentwatcher-cli suggest generate <id> [--avoid <上一条>] [--model <模型名>] [--effort <档>] [--timeout <秒>] [--engine auto\|sample\|exec] [--via session\|codex] [--session-path <路径>]` | 真实调模型生成一条建议，会产生 token 用量 |
+| `agentwatcher-cli imagegen generate <提示词> [--out <路径>] [--timeout <秒>]` | 经 Codex 内置 image_gen 生成一张图片；真实调用模型、产生用量，见「生成图片」 |
 | `agentwatcher-cli skill list [--dir <路径>]` | 看各宿主技能目录的安装状态 |
 | `agentwatcher-cli skill install [--dir <路径>]` | 把这份技能装进宿主目录，重复执行即覆盖升级 |
+| `agentwatcher-cli skill status [--dir <路径>]` | 自检安装状态：逐宿主给出下一步动作（none / skill install / skip）与汇总 |
+| `agentwatcher-cli skill print` | 打印内嵌技能正文，供宿主自行写盘或与已装副本比对 |
+| `agentwatcher-cli skill remove [--dir <路径>]` | 从宿主技能目录移除这份技能 |
 | `agentwatcher-cli install-cli [--dir <路径>]` | 把 CLI 自身复制进 PATH 可达目录（默认 `~/.agentwatcher/bin`，macOS/Linux 自动幂等写 shell rc），重开终端后裸命令稳定可用 |
+| `agentwatcher-cli service status` | 读服务健康状态，不创建数据、不启动服务 |
+| `agentwatcher-cli service start` | 启动或复用本机任务服务 |
+| `agentwatcher-cli service stop` | 请求服务停止调度；关闭主窗口只是收起到托盘，外部施工继续 |
+| `agentwatcher-cli workflow plugin --name <插件名> --command <命令ID> --file <JSON或->` | 调用已挂载且启用的插件描述文件声明的命令 ID；只执行声明过的 ID，不接收任意 program/args |
+| `agentwatcher-cli workflow restore --file <备份包> --confirm` | 服务停止后从备份恢复数据库；保留旧库并暂停恢复的项目，需显式 confirm |
 
 会话 ID 形如 `opencode:abc123`，从 `session list` 的输出里拿，跨次调用稳定。所有按 ID 查询的命令（show / usage / handoff export / suggest）对 Codex 会话额外接受深链形态 `codex://threads/<uuid>` 与裸 UUID，会自动换算成 `codex:<uuid>`；裸 UUID 一律按 Codex 解释。
 
@@ -100,6 +111,19 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 - `generation_failed`：会话文件缺失、资格校验未过（plan 模式 / 非 openai provider / 模型在黑名单）、引擎超时或输出无法解析。真实原因在 stderr，stdout 只有信封。
 
 生成前后会各取一次会话指纹做比对：如果生成期间源会话又前进了，这条建议会作废（`generation_failed`），重跑一次即可。
+
+## 生成图片
+
+`agentwatcher-cli imagegen generate "<提示词>"` 经 Codex 的 `codex exec` 触发其内置 image_gen 工具生图，跟当前会话属于哪个 agent 无关，所有宿主都能用，也不需要 `OPENAI_API_KEY`。生图模型由 Codex 云端自动选择，命令面没有 `--model`、不随本命令版本绑定。提示词把画面要素写全（内容、构图、风格、要出现的文字），一次生成一张；默认 240 秒超时，慢任务用 `--timeout 300` 放宽。
+
+成功时 `data` 带：`outputPath`（产物落盘路径）、`sourcePath`（Codex 侧原件）、`promptSource`（提示词来自系统 imagegen skill 还是内置副本）、`threadId`、`elapsedMs`、`tokenUsage`（编排 token 用量，取不到时为 null）。`--out` 不给时落到系统临时目录 `AgentWatcher\imagegen\`；Codex 家目录 `generated_images/<thread>/` 下的原件始终保留。
+
+失败码：
+
+- `codex_unavailable`：找不到 codex CLI 或 node；装好 Codex 并登录后重试。
+- `codex_timeout`：超时。未登录有时表现为静默挂起后被归入超时；反复超时先在终端跑一次 `codex` 确认登录态与网络。
+- `codex_auth_failed`：登录态失效，先重新登录 Codex。
+- `generation_failed`：编排模型没调起 image_gen、产物缺失或服务端错误；stderr 有分类日志。
 
 ## 时间窗口与归档
 
@@ -140,9 +164,9 @@ CLI 不联网、不监听端口，只读本机数据源；AgentWatcher 没有可
 
 ## 守则
 
-- 只读命令：`session list` / `session show` / `session usage` / `suggest prompt` / `skill list`。
-- 写盘命令：`handoff export` 写系统临时目录的 `AgentWatcher\handoff-sources\`（每次导出生成新文件），对 `.jsonl.zst` 归档取正文时在同目录写解压副本；全历史 `session list`（`--active-days 0` 或 `--include-archived`）写 `AgentWatcher\cli-scan-cache\` 下的跨进程扫描缓存（120 秒有效）；`skill install` / `skill remove` 只动宿主的 `agentwatcher` 技能目录。
-- 计费命令：`suggest generate` 不写盘，但会真实调用外部模型、消耗该 agent 账号的用量。不要在一个循环里反复调用；同一条会话要换一条建议时加 `--avoid <上一条>`，而不是重试。两条通道的 token 口径不同：采样送整段历史，exec 只送尾部 4 轮，长会话用 exec 更省。`--via codex` 走的是 Codex 账号，即使源会话属于别的 agent。
+- 只读命令：`session list` / `session show` / `session usage` / `suggest prompt` / `skill list` / `skill status` / `skill print` / `service status`（不启动服务）。
+- 写盘命令：`handoff export` 写系统临时目录的 `AgentWatcher\handoff-sources\`（每次导出生成新文件），对 `.jsonl.zst` 归档取正文时在同目录写解压副本；全历史 `session list`（`--active-days 0` 或 `--include-archived`）写 `AgentWatcher\cli-scan-cache\` 下的跨进程扫描缓存（120 秒有效）；`skill install` / `skill remove` 只动宿主的 `agentwatcher` 技能目录；`imagegen generate` 写 `--out` 指定路径，缺省写系统临时目录 `AgentWatcher\imagegen\`。
+- 计费命令：`suggest generate` 不写盘，但会真实调用外部模型、消耗该 agent 账号的用量。不要在一个循环里反复调用；同一条会话要换一条建议时加 `--avoid <上一条>`，而不是重试。两条通道的 token 口径不同：采样送整段历史，exec 只送尾部 4 轮，长会话用 exec 更省。`--via codex` 走的是 Codex 账号，即使源会话属于别的 agent。`imagegen generate` 与它同级计费：走 Codex 账号、产生编排 token 用量，批量出图逐张调用即可。
 - 要最新状态就重新执行 `session list`。全历史模式的同参数查询 120 秒内可能读到缓存快照，需要确保重新扫描时加 `--no-cache`；默认 7 天窗口的查询不缓存。
 - 原有会话查询不启动后台服务；工作流命令会按需启动任务服务，不要求 AgentWatcher 桌面程序运行。`node.launch` 和 `review.launch` 会真实调用 Codex 并产生用量。
 - 宿主里装的技能副本可能落后于当前程序版本：`skill list` 报 `outdated` 时用 `skill install` 覆盖升级，装完再按新版命令用。

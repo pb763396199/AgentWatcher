@@ -299,6 +299,40 @@ fn doc_command_paths() -> Vec<(String, Option<String>)> {
 }
 
 #[test]
+fn clap_public_commands_are_documented_in_skill_doc() {
+    // 防文档腐烂的反向覆盖：命令树里每个公开动词与子命令都必须写进技能文档。
+    // imagegen 就这么漏过一次——命令 2026-11-10 上线，文档到 v7 都没有它，
+    // 宿主 agent 按文档办事就永远发现不了这条命令。
+    // 隐藏命令（service run / workflow worker）是内部进程入口，不要求写文档。
+    let doc_paths = doc_command_paths();
+    assert!(
+        doc_paths.len() >= 20,
+        "技能文档命令抽取异常（{} 条），先修抽取逻辑再谈覆盖：{doc_paths:?}",
+        doc_paths.len()
+    );
+    let mut missing = Vec::new();
+    for top in Cli::command().get_subcommands().filter(|command| !command.is_hide_set()) {
+        let verb = top.get_name().to_string();
+        for sub in top.get_subcommands().filter(|command| !command.is_hide_set()) {
+            let sub_name = sub.get_name().to_string();
+            if !doc_paths.iter().any(|(documented, documented_sub)| {
+                documented == &verb && documented_sub.as_deref() == Some(sub_name.as_str())
+            }) {
+                missing.push(format!("{verb} {sub_name}"));
+            }
+        }
+        let bare = top.get_subcommands().count() == 0;
+        if bare && !doc_paths.iter().any(|(documented, _)| documented == &verb) {
+            missing.push(verb);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "技能文档缺少以下公开命令的记载，补进 SKILL.md 命令表：{missing:?}"
+    );
+}
+
+#[test]
 fn imagegen_generate_parses_prompt_and_options() {
     // prompt 必填：不给就拒绝。
     assert!(parse(&["imagegen", "generate"]).is_err());
