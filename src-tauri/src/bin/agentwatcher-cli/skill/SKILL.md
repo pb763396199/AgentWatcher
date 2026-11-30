@@ -1,7 +1,7 @@
 ---
 name: agentwatcher
 description: 通过 AgentWatcher CLI 开启、接续和测试持久任务：登记已讨论的 roadmap、领取节点、提交 handoff、读取通知并等待人工确认；也可查询本机 AI 会话、用量、导出接续上下文和生成建议回复。用户说用 AgentWatcher 开任务、沿路线施工、测试工作流或查看会话时使用。
-version: 6
+version: 7
 ---
 
 # AgentWatcher 任务执行与会话查询
@@ -48,6 +48,7 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 - 想找更早或已归档的历史会话（默认列表只看最近 7 天、隐藏归档）。
 - 想看某个会话聊了什么、花了多少 token、调了多少次工具。
 - 要把某个会话的上下文导出来，交给新的会话接续。
+- 想读另一台电脑上的 AI 会话：先 SSH 到那台机器，在远端跑同一套 CLI（见「跨机器读取」）。
 - 想替某个会话拟一条下一句话（建议回复），由用户决定发不发送。
 - 想通过调技能开启或接续持久任务、按已确认路线施工，或在隔离目录验收任务流程。
 
@@ -132,6 +133,10 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 ## 内容分级
 
 `session list` 只有元数据（状态、标题、工作区、时间、用量）。`session show` 默认到预览级（标题、状态、最后用户输入、AI 摘要）。`--content` 才有正文：OpenCode / ZCode 给完整 transcript 的导出文件路径（Markdown，可直接读文件），其他 provider 给原始会话文件路径（JSONL，需要自己解析）；Codex 的 `.jsonl.zst` 归档会先解压出一份 JSONL 副本再给路径（同时保留 `rawSessionArchive` 指向原始压缩档）。
+
+## 跨机器读取
+
+CLI 不联网、不监听端口，只读本机数据源；AgentWatcher 没有可供远程直连的服务，也没有计划开。要读另一台电脑上的会话，经你既有的 SSH 通道登录那台机器，在远端跑同一套 CLI：`agentwatcher-cli session list` 找 id，`agentwatcher-cli session show <id> --content` 看正文，`agentwatcher-cli handoff export <id>` 导出完整上下文文件，再用 scp / sftp 取回本机。远端没装 CLI 时，先在那台机器的 AgentWatcher 仓库构建并执行 `agentwatcher-cli install-cli`。SSH 通道、端口映射与连接包是用户环境的事实，不归本技能管；不要因此发明新的远程访问协议或端口。
 
 ## 守则
 
