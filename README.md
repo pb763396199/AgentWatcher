@@ -140,13 +140,21 @@ npm run dev:ui
 
 | 命令 | 做什么 |
 | --- | --- |
-| `agentwatcher-cli session list [--provider <名>...] [--status waiting\|running\|idle] [--workspace <路径>] [--limit <n>] [--active-days <n>] [--include-archived] [--exclude-playground]` | 列出会话元数据：状态、标题、工作区、provider、时间、用量。筛选参数与 GUI 设置一致；`--exclude-playground` 排除 WorkBuddy playground 会话（默认纳入） |
+| `agentwatcher-cli session list [--provider <名>...] [--status waiting\|running\|idle] [--workspace <路径>] [--limit <n>] [--active-days <n>] [--include-archived] [--exclude-playground] [--no-cache]` | 列出会话元数据：状态、标题、工作区、provider、时间、用量。筛选参数与 GUI 设置一致；`--exclude-playground` 排除 WorkBuddy playground 会话（默认纳入）；`--active-days 0` 全历史（配合 `--include-archived` 连归档一起列） |
 | `agentwatcher-cli session show <id> [--content]` | 查看单个会话详情（同悬浮预览级）；`--content` 才带正文内容 |
 | `agentwatcher-cli session usage <id>` | 查看用量明细：token、上下文、轮次、工具调用、模型、成本、topTools |
 | `agentwatcher-cli handoff export <id>` | 导出源会话上下文 Markdown，落盘位置与 GUI 接续面板一致 |
+| `agentwatcher-cli suggest prompt <id>` | 只组装建议上下文与提示词，不调模型、不写盘，用来核对建议依据 |
+| `agentwatcher-cli suggest generate <id> [--avoid <上一条>] [--model <模型名>] [--effort <档>] [--timeout <秒>] [--engine auto\|sample\|exec] [--via session\|codex] [--session-path <路径>]` | 真实调该会话所属 agent 的模型生成一条建议回复（≤120 字）；`--via codex` 跨引擎用 Codex 生成。会产生 token 用量 |
+| `agentwatcher-cli imagegen generate <提示词> [--out <路径>] [--timeout <秒>]` | 经 Codex 内置 image_gen 工具生成一张图片，所有 agent 通用、无需 `OPENAI_API_KEY`；生图模型由 Codex 云端自动选择（无 `--model`）。`--out` 缺省落系统临时目录 `AgentWatcher\imagegen\`。会产生编排 token 用量 |
 | `agentwatcher-cli skill install [--dir <目录>]` | 把 AgentWatcher 用法技能装进本机 AI 宿主（ZCode / Claude Code / Codex / 通用 agents 目录 / OpenCode / WorkBuddy / Antigravity，只装已安装的宿主），AI 装完即会使用本 CLI；重复执行覆盖升级 |
 | `agentwatcher-cli skill list [--dir <目录>]` | 查看各宿主技能目录的安装状态 |
+| `agentwatcher-cli skill status [--dir <目录>]` | 自检安装状态：逐宿主给出下一步动作（none / skill install / skip）与汇总 |
+| `agentwatcher-cli skill print` | 打印内嵌技能正文，供宿主自行写盘或与已装副本比对 |
 | `agentwatcher-cli skill remove [--dir <目录>]` | 移除已装的用法技能 |
+| `agentwatcher-cli install-cli [--dir <目录>]` | 把 CLI 自身复制进 PATH 可达目录（默认 `~/.agentwatcher/bin`，macOS/Linux 自动幂等写 shell rc），重开终端后裸命令稳定可用 |
+| `agentwatcher-cli service status` / `start` / `stop` | 持久工作流服务：读健康状态（不启动服务）/ 启动或复用 / 请求停止调度 |
+| `agentwatcher-cli workflow apply --file <JSON或->` / `snapshot [--project <ID>]` / `next --project <ID>` / `watch --project <ID> --after <游标>` / `guide` | 按固定 JSON 请求收发任务、查询路线状态与通知、读取动作收件箱、按游标读事件增量、输出 agent 使用指南（按需唤起后台服务；`workflow plugin` / `restore` 见 `workflow guide`） |
 
 会话 ID 来自 `session list` 的输出，形如 `opencode:abc123`，跨次调用稳定。
 
@@ -174,7 +182,7 @@ npm run dev:ui
 
 ### 无副作用承诺
 
-CLI 进程不启动任何常驻后台服务：Codex 会话走本地会话文件扫描（`~/.codex/sessions`），不拉起 Codex app-server；执行结束进程即退出，不驻留。唯一例外是 `skill install / remove`——它们按声明只写指定的技能目录。
+CLI 进程不启动任何常驻后台服务：Codex 会话走本地会话文件扫描（`~/.codex/sessions`），不拉起 Codex app-server；执行结束进程即退出，不驻留。会写盘的只有声明过的几类：`skill install / remove` 只写指定技能目录；`handoff export` 与 `.jsonl.zst` 解压副本写系统临时目录 `AgentWatcher\handoff-sources\`；全历史 `session list` 写 `AgentWatcher\cli-scan-cache\` 跨进程缓存（120 秒有效）；`imagegen generate` 写 `--out` 路径或缺省的 `AgentWatcher\imagegen\`；工作流命令按需写工作流服务数据目录。
 
 ### 给 AI 宿主装用法技能
 
