@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "gui")]
 use tauri::{Emitter, Manager};
 
+pub mod chatgpt_transcript;
 pub mod orchestration;
 pub mod plugin_catalog;
 pub mod plugin_state;
