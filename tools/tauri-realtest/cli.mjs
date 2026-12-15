@@ -1677,7 +1677,104 @@ async function runChatGptSessionFlow() {
   const previewScreenshot = await saveViewportScreenshot(previewPage, 'chatgpt-preview.png');
   await leavePreview(previewPage);
 
-  // 12. 关掉完整记录窗口，恢复筛选。
+  // 12. 接续：云端对话当接续来源。打开面板时主窗口去读，面板里等它。
+  // 提示里有对话编号和路径，不记进结果，只记有没有。
+  const exportsBefore = new Set(listChatGptExports());
+  const openHandoffFor = async () => {
+    await recordCard.click({ button: 'right' });
+    await page.locator('#handoffOpen').waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('#handoffOpen').click();
+    const panel = await waitForPage(candidate => candidate.url().includes('handoff=1'), '接续面板', 20000);
+    await assertTauriPage(panel, '接续面板');
+    await panel.waitForFunction(() => document.body.classList.contains('is-handoff-window')
+      && !!document.querySelector('#handoffPromptPreview'), null, { timeout: 15000 });
+    return panel;
+  };
+  const handoffPromptOf = panel => panel.locator('#handoffPromptPreview').inputValue().catch(() => '');
+  const waitHandoffPrompt = async (panel, accept, label) => {
+    const deadline = Date.now() + 90000;
+    let prompt = '';
+    while (Date.now() < deadline) {
+      prompt = await handoffPromptOf(panel);
+      if (accept(prompt)) return prompt;
+      await delay(250);
+    }
+    throw new Error(`等了 90 秒接续提示里没有${label}，提示 ${prompt.length} 字`);
+  };
+  const exportPathPattern = /[A-Za-z]:\\[^\r\n]*?handoff-sources[\\/]chatgpt[\\/][^\r\n]+?\.md/;
+
+  // 12a. 没登录：面板一打开就自己去读，读不了就说原因，不用点任何按钮。
+  fs.rmSync(freshProfile, { recursive: true, force: true });
+  await setProfileDir(freshProfile);
+  await waitBannerState('not_logged_in', 120000);
+  let handoffPage = await openHandoffFor();
+  await handoffPage.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('要先登录'), null, { timeout: 90000 });
+  if ((await handoffPromptOf(handoffPage)).includes('handoff-sources')) {
+    throw new Error('没登录时接续提示里不该有导出文件');
+  }
+  // 「复制」不放行。把面板里的剪贴板写入口换成一个计数，免得覆盖用户剪贴板里的东西。
+  await handoffPage.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async () => { window.__handoffCopies = (window.__handoffCopies || 0) + 1; } },
+    });
+  });
+  await handoffPage.locator('#handoffCopy').click();
+  // 这一下会请主窗口重读一次。等它读完又失败再往下走，免得和下一步的读撞在一起：
+  // 提示先变成「正在导出」，再变回「要先登录」。
+  await handoffPage.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('正在导出'), null, { timeout: 15000 });
+  await delay(1500);
+  await handoffPage.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('要先登录'), null, { timeout: 90000 });
+  const copiesWhileLoggedOut = await handoffPage.evaluate(() => window.__handoffCopies || 0);
+  if (copiesWhileLoggedOut !== 0) {
+    throw new Error(`没登录时点「复制」，还是复制了 ${copiesWhileLoggedOut} 次`);
+  }
+
+  // 12b. 换回登录着的登录档，再点一次「复制」：面板请主窗口重读，这回提示里带导出文件。
+  await setProfileDir(originalProfileDir);
+  await waitBannerState('ok', 120000);
+  fs.rmSync(freshProfile, { recursive: true, force: true });
+  const typedTask = '整理这份对话里还没做完的事';
+  await handoffPage.locator('#handoffTask').fill(typedTask);
+  await handoffPage.locator('#handoffCopy').click();
+  const handoffPrompt = await waitHandoffPrompt(handoffPage, prompt => exportPathPattern.test(prompt), '导出文件');
+  const exportPath = exportPathPattern.exec(handoffPrompt)[0];
+  if (!fs.existsSync(exportPath)) {
+    throw new Error(`接续提示里的导出文件不存在：${exportPath}`);
+  }
+  if (!fs.readFileSync(exportPath, 'utf8').split('\n', 1)[0].startsWith('# ')) {
+    throw new Error('接续导出的 Markdown 第一行不是标题');
+  }
+  if (!handoffPrompt.includes('来源是导出的 Markdown')) {
+    throw new Error('接续提示里没说来源是导出的 Markdown');
+  }
+  // 读的这几秒里写下的任务，读完结着补发数据也不该丢。
+  const keptTask = await handoffPage.locator('#handoffTask').inputValue();
+  if (keptTask !== typedTask || !handoffPrompt.includes(typedTask)) {
+    throw new Error('读完来源文件以后，面板里写下的任务丢了');
+  }
+  await handoffPage.waitForFunction(() => (window.__handoffCopies || 0) === 1, null, { timeout: 10000 });
+  const handoffScreenshot = await saveViewportScreenshot(handoffPage, 'chatgpt-handoff.png');
+
+  // 同一条对话再开一次面板：上次的文件接着用，不重读。
+  await handoffPage.locator('#handoffClose').click();
+  await delay(800);
+  handoffPage = await openHandoffFor();
+  // 重新打开算新的一次接续：主窗口再发一次数据，上一次写的任务清掉。数据到之前输入框里还是旧的，等它。
+  await handoffPage.waitForFunction(() => (document.querySelector('#handoffTask')?.value || '') === '', null, { timeout: 10000 });
+  const reopenedPrompt = await waitHandoffPrompt(handoffPage, prompt => prompt.includes(path.basename(exportPath)), '上一次的导出文件');
+  if (reopenedPrompt.includes(typedTask)) {
+    throw new Error('重新打开接续面板以后，提示词里还有上一次写的任务');
+  }
+  const newExports = listChatGptExports().filter(file => !exportsBefore.has(file));
+  if (newExports.length !== 1 || path.resolve(newExports[0]) !== path.resolve(exportPath)) {
+    throw new Error(`接续这一步新导出了 ${newExports.length} 个文件，应当只有 1 个`);
+  }
+  await handoffPage.locator('#handoffClose').click();
+  await delay(800);
+  for (const file of newExports) fs.rmSync(file, { force: true });
+
+  // 13. 关掉完整记录窗口，恢复筛选。
   await recordPage.locator('#chatGptRecordClose').click();
   const closeDeadline = Date.now() + 10000;
   while (!recordPage.isClosed() && Date.now() < closeDeadline) {
@@ -1702,6 +1799,15 @@ async function runChatGptSessionFlow() {
     导出: { 提示: '已导出：…', 文件后缀: path.extname(exportedPath), 首行是标题: true },
     读不了时: { 窗口里的提醒: failed.notice, 登录按钮: failed.loginButton, 截图: failedScreenshot },
     悬浮预览: { 没读过: '点开读取完整记录', 读过以后: '最后一条回复的末尾', 按钮: readPreview.button, 截图: previewScreenshot },
+    接续: {
+      没登录时: '面板提示要先登录，「复制」不放行',
+      提示里有导出文件: true,
+      文件后缀: path.extname(exportPath),
+      首行是标题: true,
+      写下的任务还在: true,
+      再打开沿用上次的文件: true,
+      截图: handoffScreenshot,
+    },
   };
 }
 
@@ -2752,6 +2858,13 @@ async function getMainPage() {
     await delay(250);
   }
   throw new Error('等待 主窗口 超时。');
+}
+
+// 接续导出目录里现有的 Markdown 文件。
+function listChatGptExports() {
+  const dir = path.join(os.tmpdir(), 'AgentWatcher', 'handoff-sources', 'chatgpt');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter(name => name.endsWith('.md')).map(name => path.join(dir, name));
 }
 
 async function waitForPage(predicate, label, waitMs) {

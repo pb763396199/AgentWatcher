@@ -4369,14 +4369,32 @@ async fn launch_handoff(request: HandoffLaunchRequest) -> Result<(), String> {
 #[tauri::command]
 async fn prepare_handoff_source_context(
     request: HandoffSourceContextRequest,
+    profile_dir: Option<String>,
+    chrome_path: Option<String>,
 ) -> Result<HandoffSourceContext, String> {
-    tauri::async_runtime::spawn_blocking(move || prepare_handoff_source_context_blocking(request))
-        .await
-        .map_err(|error| format!("Failed to wait for handoff source context task: {}", error))?
+    tauri::async_runtime::spawn_blocking(move || {
+        prepare_handoff_source_context_with_chatgpt_paths(
+            request,
+            profile_dir.as_deref(),
+            chrome_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| format!("Failed to wait for handoff source context task: {}", error))?
 }
 
 pub fn prepare_handoff_source_context_blocking(
     request: HandoffSourceContextRequest,
+) -> Result<HandoffSourceContext, String> {
+    prepare_handoff_source_context_with_chatgpt_paths(request, None, None)
+}
+
+/// `chatgpt_profile_dir` / `chatgpt_chrome_path` 只有界面给：设置里填的登录档目录和 Chrome 位置，
+/// 别的来源不看它们。命令行不给，云端对话按环境变量找。
+fn prepare_handoff_source_context_with_chatgpt_paths(
+    request: HandoffSourceContextRequest,
+    chatgpt_profile_dir: Option<&str>,
+    chatgpt_chrome_path: Option<&str>,
 ) -> Result<HandoffSourceContext, String> {
     let provider = clean_option(request.provider.as_deref()).unwrap_or("unknown");
     if provider == "opencode" {
@@ -4389,7 +4407,11 @@ pub fn prepare_handoff_source_context_blocking(
         return prepare_zcode_handoff_source_context(&request);
     }
     if provider == "chatgpt" {
-        return prepare_chatgpt_handoff_source_context(&request);
+        return prepare_chatgpt_handoff_source_context(
+            &request,
+            chatgpt_profile_dir,
+            chatgpt_chrome_path,
+        );
     }
 
     Ok(HandoffSourceContext {
@@ -4421,12 +4443,15 @@ pub fn save_chatgpt_markdown(id: &str, markdown: &str) -> Result<PathBuf, String
 /// 这一步会启动一次无窗口的 Chrome、访问一次 ChatGPT，不是纯读。
 fn prepare_chatgpt_handoff_source_context(
     request: &HandoffSourceContextRequest,
+    profile_dir: Option<&str>,
+    chrome_path: Option<&str>,
 ) -> Result<HandoffSourceContext, String> {
     let conversation_id = clean_option(request.id.as_deref())
         .and_then(chatgpt_thread_id_from_session_id)
         .ok_or_else(|| "Missing ChatGPT source conversation id".to_string())?
         .to_string();
-    let paths = chatgpt_paths_from_env().map_err(chatgpt_browser::chatgpt_access_error_text)?;
+    let paths = chatgpt_handoff_paths(profile_dir, chrome_path)
+        .map_err(chatgpt_browser::chatgpt_access_error_text)?;
     let (transcript, path) =
         chatgpt_browser::export_chatgpt_conversation(&paths, &conversation_id)?;
     Ok(HandoffSourceContext {
@@ -4437,6 +4462,29 @@ fn prepare_chatgpt_handoff_source_context(
         message_count: transcript.message_count,
         warning: None,
     })
+}
+
+/// 接续导出用哪个登录档：设置里填了就用设置，没填按环境变量找。
+fn chatgpt_handoff_paths(
+    profile_dir: Option<&str>,
+    chrome_path: Option<&str>,
+) -> Result<chatgpt_browser::ChatgptBrowserPaths, chatgpt_browser::ChatgptAccessError> {
+    chatgpt_handoff_paths_with(profile_dir, chrome_path, chatgpt_paths_from_env)
+}
+
+/// 界面传来的空字符串当没填。两项都没填才去问 `environment_lookup`；
+/// 只填了一项时另一项按默认位置找，和界面上别的 ChatGPT 命令一样。
+fn chatgpt_handoff_paths_with(
+    profile_dir: Option<&str>,
+    chrome_path: Option<&str>,
+    environment_lookup: impl FnOnce() -> Result<chatgpt_browser::ChatgptBrowserPaths, chatgpt_browser::ChatgptAccessError>,
+) -> Result<chatgpt_browser::ChatgptBrowserPaths, chatgpt_browser::ChatgptAccessError> {
+    let profile_dir = profile_dir.map(str::trim).filter(|text| !text.is_empty());
+    let chrome_path = chrome_path.map(str::trim).filter(|text| !text.is_empty());
+    if profile_dir.is_none() && chrome_path.is_none() {
+        return environment_lookup();
+    }
+    chatgpt_browser::resolve_chatgpt_paths(profile_dir, chrome_path)
 }
 
 /// 命令行和接续导出让用户指定登录档和 Chrome 位置的办法：两个环境变量，
@@ -20806,6 +20854,42 @@ mod tests {
         // 编号不带 chatgpt: 前缀，或者没有正文，都不落盘。
         assert!(save_chatgpt_markdown("codex:abc", markdown).is_err());
         assert!(save_chatgpt_markdown(&id, "   ").is_err());
+    }
+
+    #[test]
+    fn chatgpt_handoff_paths_follow_settings_before_environment() {
+        let fallback = chatgpt_browser::ChatgptBrowserPaths {
+            profile_dir: PathBuf::from(r"T:\from-environment\profile"),
+            chrome_path: PathBuf::from(r"T:\from-environment\chrome.exe"),
+        };
+
+        // 设置里两项都没填：按环境变量找。空白字符串当没填。
+        for (profile_dir, chrome_path) in [(None, None), (Some("  "), Some("\t"))] {
+            let paths = chatgpt_handoff_paths_with(profile_dir, chrome_path, || Ok(fallback.clone()))
+                .expect("environment lookup");
+            assert_eq!(paths, fallback);
+        }
+        // 环境变量那条路失败时，原因原样返回。
+        let error = chatgpt_handoff_paths_with(None, None, || {
+            Err(chatgpt_browser::ChatgptAccessError::ChromeMissing)
+        })
+        .expect_err("no chrome anywhere");
+        assert_eq!(error, chatgpt_browser::ChatgptAccessError::ChromeMissing);
+
+        // 设置里填了登录档目录：用设置里的，不去看环境变量。
+        let wanted_profile_dir =
+            std::env::temp_dir().join(format!("agentwatcher-handoff-paths-{}", uuid::Uuid::new_v4()));
+        let wanted_profile_text = wanted_profile_dir.to_string_lossy().to_string();
+        let wanted_chrome_text = fallback.chrome_path.to_string_lossy().to_string();
+        let paths = chatgpt_handoff_paths_with(
+            Some(wanted_profile_text.as_str()),
+            Some(wanted_chrome_text.as_str()),
+            || panic!("settings are given, the environment lookup must not run"),
+        )
+        .expect("settings");
+        let _ = std::fs::remove_dir_all(&paths.profile_dir);
+        assert_eq!(paths.profile_dir, wanted_profile_dir);
+        assert_eq!(paths.chrome_path, fallback.chrome_path);
     }
 
     #[test]

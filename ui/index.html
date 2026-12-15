@@ -6828,6 +6828,9 @@
     const HANDOFF_CONTEXT_MENU_WIDTH = 236;
     const HANDOFF_CONTEXT_MENU_HEIGHT = 194;
     const HANDOFF_CONTEXT_MENU_MARGIN = 8;
+    const HANDOFF_SOURCE_EXPORT_POLL_MS = 250;
+    // 读一条云端对话一般 5 秒上下；网络卡住时三次尝试要 45 秒左右，所以给到 60 秒。
+    const HANDOFF_SOURCE_EXPORT_WAIT_MS = 60000;
     const WAITING_ALERT_SIZE_PRESETS = {
       small: { size: 108 },
       medium: { size: 132 },
@@ -7106,6 +7109,8 @@
     let handoffSourceSession = null;
     let handoffSourceContext = null;
     let handoffSourceContextRequestId = 0;
+    // 主窗口正在给哪条会话读来源文件（只有云端对话记这个）。同一条不重复读。
+    let handoffSourceContextInflightFor = '';
     let handoffTargetWorkspace = '';
     let handoffLaunchMode = 'agents';
     let handoffId = '';
@@ -7393,6 +7398,7 @@
         handoffProviderWorkbuddy: 'WorkBuddy',
         handoffPortableSummaryLabel: 'Portable source summary',
         handoffSourceExportPending: 'Exporting portable source file...',
+        handoffSourceExportTimeout: 'Still reading this cloud conversation. Try again shortly.',
         handoffParserHintCodex: 'Codex sessions are available through the Codex desktop app-server. Use the provider resource to open the source thread when needed, and rely on the snapshot if the source thread is not accessible.',
         handoffParserHintOpenCode: 'OpenCode sessions are exported by AgentWatcher from the local SQLite database into the primary source file. Read that file first; the provider resource is only a navigation hint.',
         handoffParserHintZcode: 'ZCode sessions are exported by AgentWatcher from the local ZCode SQLite database into the primary source file. Read that file first; there is no provider resource link for ZCode.',
@@ -7621,6 +7627,7 @@
         handoffProviderWorkbuddy: 'WorkBuddy',
         handoffPortableSummaryLabel: '可移植来源摘要',
         handoffSourceExportPending: '正在导出可移植来源文件...',
+        handoffSourceExportTimeout: '这条云端对话还没读完，稍后再试。',
         handoffParserHintCodex: 'Codex 会话通过 Codex 桌面端 app-server 访问。需要时使用 provider resource 打开来源线程；若无法访问来源线程，则从快照继续。',
         handoffParserHintOpenCode: 'OpenCode 会话由 AgentWatcher 从本机 SQLite 数据库导出为主要来源文件。先读取该文件；provider resource 只是导航提示。',
         handoffParserHintZcode: 'ZCode 会话由 AgentWatcher 从本机 ZCode SQLite 数据库导出为主要来源文件。先读取该文件；ZCode 没有 provider resource 链接。',
@@ -14466,12 +14473,28 @@
     // Rust 返回的 context.sessionId 是去掉 provider 前缀的原始 id；
     // 一切复用/展示必须先确认 context 确实归属当前来源会话，防止旧导出串号
     function handoffContextMatchesSource(context, source) {
-      if (!context?.primarySourceFile) return false;
+      return !!context?.primarySourceFile && handoffContextBelongsToSource(context, source);
+    }
+
+    // 只看归属，不要求已经有文件：正在导出和导出失败的 context 都还没有文件。
+    function handoffContextBelongsToSource(context, source) {
+      if (!context) return false;
       const sessionId = String(source?.id || '');
       if (!sessionId) return false;
       const rawSessionId = sessionId.includes(':') ? sessionId.slice(sessionId.indexOf(':') + 1) : sessionId;
       const contextSessionId = String(context.sessionId || '');
       return contextSessionId === sessionId || contextSessionId === rawSessionId;
+    }
+
+    // 接续来源文件什么时候导出。OpenCode 和 ZCode 一选中卡片就导出，只读本地库，很快。
+    // 云端对话要带着登录档启动一次 Chrome 去读，要几秒，放到打开接续面板的时候：
+    // 右键卡片还为了别的菜单项，不该每右键一次就读一遍。
+    function handoffSourceExportsOnSelect(provider) {
+      return provider === 'opencode' || provider === 'zcode';
+    }
+
+    function handoffSourceExportsOnOpen(provider) {
+      return handoffSourceExportsOnSelect(provider) || provider === 'chatgpt';
     }
 
     function handoffPortableSourceFile(source) {
@@ -14546,20 +14569,25 @@
       handoffCommandPreview.textContent = handoffLaunchPreview();
     }
 
-    async function prepareHandoffSourceContext() {
+    // `atOpen` 为真表示正在打开接续面板：这时云端对话也导出。
+    async function prepareHandoffSourceContext({ atOpen = false } = {}) {
       const source = handoffSourceSession || {};
       const provider = providerMeta(source.provider || source.providerLabel).provider;
-      if (!tauriInvoke || (provider !== 'opencode' && provider !== 'zcode')) {
-        handoffSourceContext = source.handoffSourceFile
-          ? {
-            provider,
-            sessionId: source.id || '',
-            primarySourceFile: source.handoffSourceFile,
-            inlineSummary: source.handoffSourceSummary || '',
-            messageCount: Number(source.handoffSourceMessageCount) || 0,
-            warning: ''
-          }
-          : null;
+      const shouldExport = atOpen ? handoffSourceExportsOnOpen(provider) : handoffSourceExportsOnSelect(provider);
+      if (!tauriInvoke || !shouldExport) {
+        // 云端对话右键选中时不导出，上次的 context 留着：导出的文件、还在读、读失败了都算。
+        handoffSourceContext = provider === 'chatgpt' && handoffContextBelongsToSource(handoffSourceContext, source)
+          ? handoffSourceContext
+          : source.handoffSourceFile
+            ? {
+              provider,
+              sessionId: source.id || '',
+              primarySourceFile: source.handoffSourceFile,
+              inlineSummary: source.handoffSourceSummary || '',
+              messageCount: Number(source.handoffSourceMessageCount) || 0,
+              warning: ''
+            }
+            : null;
         updateHandoffPrompt();
         return;
       }
@@ -14567,8 +14595,13 @@
         updateHandoffPrompt();
         return;
       }
+      const sourceKey = String(source.id || '');
+      const readsBrowser = provider === 'chatgpt';
+      // 同一条云端对话上一次还没读完就等它，不重复读。
+      if (readsBrowser && sourceKey && handoffSourceContextInflightFor === sourceKey) return;
 
       const requestId = ++handoffSourceContextRequestId;
+      handoffSourceContextInflightFor = readsBrowser ? sourceKey : '';
       handoffSourceContext = {
         provider,
         sessionId: source.id || '',
@@ -14578,6 +14611,8 @@
         warning: ''
       };
       updateHandoffPrompt();
+      // 面板要知道现在是正在读，不是读失败了（比如上一次失败以后重读）。
+      if (readsBrowser && !isHandoffWindow) publishHandoffData();
 
       try {
         const context = await tauriInvoke('prepare_handoff_source_context', {
@@ -14588,8 +14623,11 @@
             sessionPath: source.sessionPath || '',
             sessionResource: source.sessionResource || '',
             title: source.title || ''
-          }
+          },
+          // 云端对话用设置里的登录档目录和 Chrome 位置。
+          ...(readsBrowser ? { profileDir: settings.chatgptProfileDir, chromePath: settings.chatgptChromePath } : {})
         });
+        if (handoffSourceContextInflightFor === sourceKey) handoffSourceContextInflightFor = '';
         if (requestId !== handoffSourceContextRequestId) return;
         handoffSourceContext = handoffContextMatchesSource(context, source) ? context : null;
         if (handoffSourceContext?.primarySourceFile) {
@@ -14603,6 +14641,7 @@
         updateHandoffPrompt();
         if (!isHandoffWindow) publishHandoffData();
       } catch (error) {
+        if (handoffSourceContextInflightFor === sourceKey) handoffSourceContextInflightFor = '';
         if (requestId !== handoffSourceContextRequestId) return;
         handoffSourceContext = {
           provider,
@@ -14617,11 +14656,51 @@
       }
     }
 
+    // 复制、发起接续、存为 Todo 之前调用，等来源文件导出完。返回假表示这次不该继续：
+    // 只有云端对话会返回假，它读不出完整记录时接续提示里带不上记录，发出去也没用。
     async function ensureHandoffSourceContextReady() {
-      const provider = providerMeta(handoffSourceSession?.provider || handoffSourceSession?.providerLabel).provider;
-      if (!tauriInvoke || (provider !== 'opencode' && provider !== 'zcode')) return;
-      if (handoffContextMatchesSource(handoffSourceContext, handoffSourceSession)) return;
+      if (!tauriInvoke) return true;
+      const source = handoffSourceSession;
+      const provider = providerMeta(source?.provider || source?.providerLabel).provider;
+      if (provider === 'chatgpt') {
+        const sourceKey = String(source?.id || '');
+        const reading = !!sourceKey && handoffSourceContextInflightFor === sourceKey;
+        // 没有文件、主窗口也没在读（比如上一次读失败了）：请主窗口现在读。
+        if (!handoffSourceContext?.primarySourceFile && !reading) requestHandoffSourceExport();
+        return waitForHandoffSourceExport();
+      }
+      if (!handoffSourceExportsOnSelect(provider)) return true;
+      if (handoffContextMatchesSource(handoffSourceContext, handoffSourceSession)) return true;
       await prepareHandoffSourceContext();
+      return true;
+    }
+
+    // 请主窗口读一次云端对话当接续来源。面板窗口不自己读：登录档的设置在主窗口，
+    // 完整记录窗口也是这样请主窗口读的。
+    function requestHandoffSourceExport() {
+      if (!isHandoffWindow) {
+        void prepareHandoffSourceContext({ atOpen: true });
+        return;
+      }
+      // 发出去以后主窗口才读，结果回来要几秒。先把上一次的失败原因清掉，调用方才等得到这一次的结果。
+      if (handoffSourceContext) handoffSourceContext = { ...handoffSourceContext, warning: '' };
+      tauriEmitTo?.('main', 'agentwatcher-handoff-export-source', {}).catch(() => {});
+    }
+
+    // 等来源文件，读到或者读到失败才返回。失败和超时都提示原因。
+    // 这几条提示都立刻显示：接续面板一打开，光标就在任务输入框里，普通提示要等输入停下才出来。
+    async function waitForHandoffSourceExport() {
+      if (!handoffSourceContext?.primarySourceFile && !handoffSourceContext?.warning) {
+        showToast(t('handoffSourceExportPending'), { force: true });
+        const deadline = Date.now() + HANDOFF_SOURCE_EXPORT_WAIT_MS;
+        while (!handoffSourceContext?.primarySourceFile && !handoffSourceContext?.warning && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, HANDOFF_SOURCE_EXPORT_POLL_MS));
+        }
+      }
+      updateHandoffPrompt();
+      if (handoffSourceContext?.primarySourceFile) return true;
+      showToast(handoffSourceContext?.warning || t('handoffSourceExportTimeout'), { kind: 'error', force: true });
+      return false;
     }
 
     function applyHandoffPayload(payload) {
@@ -14632,13 +14711,16 @@
       const sourceChanged = previousSourceKey && nextSourceKey && previousSourceKey !== nextSourceKey;
       handoffSourceSession = nextSourceSession;
       const nextContext = payload.sourceContext || handoffSourceSession.handoffSourceContext || (sourceChanged ? null : handoffSourceContext) || null;
-      handoffSourceContext = handoffContextMatchesSource(nextContext, nextSourceSession) ? nextContext : null;
+      // 归属当前来源的 context 留着，哪怕还没有文件：云端对话正在读、读失败了，面板都要知道。
+      handoffSourceContext = handoffContextBelongsToSource(nextContext, nextSourceSession) ? nextContext : null;
       handoffTargetWorkspace = payload.targetWorkspace || handoffSourceSession.workspacePath || handoffSourceSession.workspaceLabel || handoffSourceSession.workspace || '';
       handoffLaunchMode = handoffLaunchModes.some(item => item.value === payload.launchMode) ? payload.launchMode : 'agents';
+      const sameHandoff = !!payload.handoffId && payload.handoffId === handoffId;
       handoffId = payload.handoffId || makeHandoffId();
       handoffIncludeSnapshot = payload.includeSnapshot !== false;
       handoffIncludeLocator = payload.includeLocator !== false;
-      handoffTask.value = payload.task || '';
+      // 同一次接续里主窗口再发数据时（比如来源文件读完补发），面板里已经写的任务不丢。
+      if (!sameHandoff) handoffTask.value = payload.task || '';
       handoffSnapshotToggle.classList.toggle('is-active', handoffIncludeSnapshot);
       handoffLocatorToggle.classList.toggle('is-active', handoffIncludeLocator);
       const sourceProviderMeta = providerMeta(handoffSourceSession.provider || handoffSourceSession.providerLabel);
@@ -14651,6 +14733,15 @@
       renderHandoffProviderOptions();
       updateHandoffPrompt();
       prepareHandoffSourceContext();
+      announceHandoffSourceExport();
+    }
+
+    // 面板窗口里说一声云端对话的来源文件怎么样了：正在读，或者读失败了和为什么。
+    // 别的来源只读本地库，一瞬间就完，不用提。提示要立刻显示，面板一打开光标就在任务输入框里。
+    function announceHandoffSourceExport() {
+      const context = handoffSourceContext;
+      if (!isHandoffWindow || !context || context.provider !== 'chatgpt' || context.primarySourceFile) return;
+      showToast(context.warning || t('handoffSourceExportPending'), { kind: context.warning ? 'error' : undefined, force: true });
     }
 
     function setHandoffSource(card) {
@@ -16736,6 +16827,8 @@ function analyticsRememberSession(normalized) {
       handoffLayer.hidden = true;
       closeHandoffWorkspacePicker();
       closeHandoffProviderPicker();
+      // 云端对话的来源文件在打开面板时导出：面板照常打开，读完由主窗口补发给面板。
+      void prepareHandoffSourceContext({ atOpen: true });
 
       if (WebviewWindowClass && !isHandoffWindow) {
         const openedNativePanel = await showNativeHandoffPanel().catch(() => false);
@@ -16777,7 +16870,7 @@ function analyticsRememberSession(normalized) {
     }
 
     async function copyHandoffPrompt(message) {
-      await ensureHandoffSourceContextReady();
+      if (!(await ensureHandoffSourceContextReady())) return false;
       updateHandoffPrompt();
 
       try {
@@ -16793,6 +16886,9 @@ function analyticsRememberSession(normalized) {
     }
 
     async function saveHandoffAsTodo() {
+      // 云端对话没导出成来源文件时不存：存下来的提示里带不上完整记录。
+      if (providerMeta(handoffSourceSession?.provider || handoffSourceSession?.providerLabel).provider === 'chatgpt'
+        && !(await ensureHandoffSourceContextReady())) return;
       updateHandoffPrompt();
       const workspace = ensureTodoWorkspace(todoWorkspaceFromPath(handoffTargetWorkspace, handoffSourceSession?.workspaceLabel || handoffSourceSession?.workspace || 'Workspace'));
       if (!workspace?.path) {
@@ -19946,6 +20042,11 @@ function analyticsRememberSession(normalized) {
       }).catch(() => {});
       tauriListen?.('agentwatcher-handoff-close', () => {
         handoffWindowDesiredVisible = false;
+      }).catch(() => {});
+      // 接续面板请主窗口重读一次云端对话。面板里读失败以后再点「复制」走这条。
+      tauriListen?.('agentwatcher-handoff-export-source', () => {
+        if (isHandoffWindow) return;
+        void prepareHandoffSourceContext({ atOpen: true });
       }).catch(() => {});
 
       refreshCardState(false);
