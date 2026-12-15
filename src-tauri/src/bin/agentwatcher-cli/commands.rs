@@ -44,6 +44,7 @@ fn scan_options(
         include_zcode: None,
         include_workbuddy: None,
         include_antigravity: None,
+        include_chatgpt: None,
         workspace_path_blacklist: None,
     };
     if !provider.is_empty() {
@@ -60,6 +61,7 @@ fn scan_options(
         options.include_zcode = picks("zcode");
         options.include_workbuddy = picks("workbuddy");
         options.include_antigravity = picks("antigravity");
+        options.include_chatgpt = picks("chatgpt");
     }
     options
 }
@@ -252,6 +254,7 @@ fn find_session(id: &str) -> Option<AgentSession> {
                 include_zcode: Some(provider == "zcode"),
                 include_workbuddy: Some(provider == "workbuddy"),
                 include_antigravity: Some(provider == "antigravity"),
+                include_chatgpt: Some(provider == "chatgpt"),
                 ..scan_options(&[], None, None, false, false)
             }))
             .into_iter()

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "gui")]
 use tauri::{Emitter, Manager};
 
+pub mod chatgpt_catalog;
 pub mod chatgpt_transcript;
 pub mod orchestration;
 pub mod plugin_catalog;
@@ -817,6 +818,7 @@ pub struct ScanOptions {
     pub include_workbuddy: Option<bool>,
     pub include_playground: Option<bool>,
     pub include_antigravity: Option<bool>,
+    pub include_chatgpt: Option<bool>,
     pub workspace_path_blacklist: Option<Vec<String>>,
 }
 
@@ -834,6 +836,7 @@ struct ResolvedScanOptions {
     include_workbuddy: bool,
     include_playground: bool,
     include_antigravity: bool,
+    include_chatgpt: bool,
     workspace_path_blacklist: Vec<String>,
 }
 
@@ -848,6 +851,7 @@ struct PerformanceProviderCounts {
     zcode: usize,
     workbuddy: usize,
     antigravity: usize,
+    chatgpt: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1254,6 +1258,9 @@ fn session_watch_roots() -> Vec<PathBuf> {
             codex_home.join("session_index.jsonl"),
             codex_home.join("state_5.sqlite"),
             codex_home.join("state_5.sqlite-wal"),
+            // ChatGPT 云端对话的清单在同一个数据目录的 sqlite 子目录里，桌面端同步时写库和预写日志。
+            codex_home.join("sqlite").join("codex.db"),
+            codex_home.join("sqlite").join("codex.db-wal"),
         ] {
             push_existing_path(&mut roots, codex_path);
         }
@@ -1468,6 +1475,9 @@ pub fn scan_sessions_blocking(options: Option<ScanOptions>) -> Vec<AgentSession>
     if options.include_workbuddy {
         sessions.extend(scan_workbuddy_sessions(scan_time_ms, &options));
     }
+    if options.include_chatgpt {
+        sessions.extend(scan_chatgpt_sessions(scan_time_ms, &options));
+    }
 
     apply_workspace_path_blacklist(&mut sessions, &options.workspace_path_blacklist);
     sessions.sort_by(|left_session, right_session| {
@@ -1478,6 +1488,20 @@ pub fn scan_sessions_blocking(options: Option<ScanOptions>) -> Vec<AgentSession>
     apply_session_limit_per_provider(&mut sessions, options.max_sessions);
     update_performance_scan_snapshot(&sessions, scan_started.elapsed());
     sessions
+}
+
+/// ChatGPT 云端对话的清单来自桌面端的会话目录；本机没装桌面端时返回空。
+fn scan_chatgpt_sessions(scan_time_ms: u64, options: &ResolvedScanOptions) -> Vec<AgentSession> {
+    chatgpt_catalog::chatgpt_catalog_db_path()
+        .map(|db_path| chatgpt_catalog::scan_chatgpt_catalog(&db_path, scan_time_ms, options))
+        .unwrap_or_default()
+}
+
+/// ChatGPT 云端对话的全历史定向查找：按对话编号直查会话目录，不看活跃窗口。
+fn lookup_chatgpt_session_by_thread(scan_time_ms: u64, thread_id: &str) -> Option<AgentSession> {
+    chatgpt_catalog::chatgpt_catalog_db_path().and_then(|db_path| {
+        chatgpt_catalog::lookup_chatgpt_session_by_thread(&db_path, scan_time_ms, thread_id)
+    })
 }
 
 /// CLI 的兜底定向查找：默认扫描参数找不到的会话 ID（归档、30 天窗口外）走这里。
@@ -1494,7 +1518,7 @@ pub fn lookup_session_full_history(id: &str) -> Option<AgentSession> {
         return lookup_session_via_wide_scan(scan_time_ms, trimmed, "copilot-cli");
     }
     for provider in [
-        "zcode", "opencode", "workbuddy", "antigravity", "codex", "copilot", "claude",
+        "chatgpt", "zcode", "opencode", "workbuddy", "antigravity", "codex", "copilot", "claude",
     ] {
         let Some(key) = trimmed.strip_prefix(&format!("{provider}:")) else {
             continue;
@@ -1504,6 +1528,7 @@ pub fn lookup_session_full_history(id: &str) -> Option<AgentSession> {
             "opencode" => lookup_opencode_session_by_key(scan_time_ms, key),
             "workbuddy" => lookup_workbuddy_session_by_key(scan_time_ms, key),
             "antigravity" => lookup_antigravity_session_by_key(scan_time_ms, key),
+            "chatgpt" => lookup_chatgpt_session_by_thread(scan_time_ms, key),
             "codex" => lookup_codex_session_by_key(scan_time_ms, key),
             other => lookup_session_via_wide_scan(scan_time_ms, trimmed, other),
         };
@@ -1525,6 +1550,7 @@ fn full_history_scan_options() -> ScanOptions {
         include_zcode: None,
         include_workbuddy: None,
         include_antigravity: None,
+        include_chatgpt: None,
         workspace_path_blacklist: None,
     }
 }
@@ -1548,6 +1574,7 @@ fn lookup_session_via_wide_scan(
         options.include_zcode = Some(provider == "zcode");
         options.include_workbuddy = Some(provider == "workbuddy");
         options.include_antigravity = Some(provider == "antigravity");
+        options.include_chatgpt = Some(provider == "chatgpt");
     }
     let _ = scan_time_ms;
     scan_sessions_blocking(Some(options))
@@ -3873,6 +3900,7 @@ fn update_performance_scan_snapshot(sessions: &[AgentSession], duration: Duratio
             "opencode" => provider_counts.opencode += 1,
             "zcode" => provider_counts.zcode += 1,
             "antigravity" => provider_counts.antigravity += 1,
+            "chatgpt" => provider_counts.chatgpt += 1,
             "workbuddy" => provider_counts.workbuddy += 1,
             _ => {}
         }
@@ -13058,6 +13086,7 @@ fn resolve_scan_options(options: Option<ScanOptions>) -> ResolvedScanOptions {
         include_zcode: None,
         include_workbuddy: None,
         include_antigravity: None,
+        include_chatgpt: None,
         include_playground: None,
         workspace_path_blacklist: None,
     });
@@ -13096,6 +13125,7 @@ fn resolve_scan_options(options: Option<ScanOptions>) -> ResolvedScanOptions {
         include_workbuddy: options.include_workbuddy.unwrap_or(true),
         include_playground: options.include_playground.unwrap_or(true),
         include_antigravity: options.include_antigravity.unwrap_or(true),
+        include_chatgpt: options.include_chatgpt.unwrap_or(true),
         workspace_path_blacklist: options
             .workspace_path_blacklist
             .unwrap_or_else(default_workspace_path_blacklist)
@@ -21086,6 +21116,7 @@ mod tests {
             include_zcode: None,
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -21107,6 +21138,7 @@ mod tests {
             include_zcode: None,
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -21255,6 +21287,7 @@ mod tests {
             include_zcode: None,
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: Some(Vec::new()),
         }));
         assert!(explicit_empty.workspace_path_blacklist.is_empty());
@@ -21277,6 +21310,7 @@ mod tests {
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -21300,6 +21334,7 @@ mod tests {
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -21339,6 +21374,7 @@ mod tests {
             include_zcode: Some(true),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -21932,6 +21968,7 @@ mod tests {
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
         let session = read_codex_jsonl_session(&session_path, scan_time_ms, &options).unwrap();
@@ -22020,6 +22057,7 @@ mod tests {
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -22243,6 +22281,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -22517,6 +22556,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
         let start = Instant::now();
@@ -22603,6 +22643,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
         let thread = json!({
@@ -22692,6 +22733,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
         let thread = json!({
@@ -22749,6 +22791,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
         let thread = json!({
@@ -22785,6 +22828,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
         let thread = json!({
@@ -22894,6 +22938,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
         let sessions = scan_copilot_cli_sessions_from_connection(
@@ -22959,6 +23004,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -23008,6 +23054,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: None,
             include_antigravity: None,
+            include_chatgpt: None,
             workspace_path_blacklist: None,
         }));
 
@@ -23746,6 +23793,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
                 include_zcode: None,
                 include_workbuddy: None,
                 include_antigravity: None,
+                include_chatgpt: None,
                 workspace_path_blacklist: None,
             }
         }
@@ -25030,6 +25078,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: Some(true),
             include_antigravity: Some(false),
+            include_chatgpt: Some(false),
             workspace_path_blacklist: None,
         }
     }
@@ -26760,6 +26809,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
             include_zcode: Some(false),
             include_workbuddy: Some(false),
             include_antigravity: Some(true),
+            include_chatgpt: Some(true),
             workspace_path_blacklist: None,
         }
     }
@@ -27088,6 +27138,7 @@ node     72592 pengbo   22u  IPv6  0x9abc      0t0  TCP [::1]:51511 (LISTEN)
         assert!(resolve_scan_options(None).include_antigravity);
         let options = ScanOptions {
             include_antigravity: Some(false),
+            include_chatgpt: Some(false),
             ..scan_options_antigravity_only()
         };
         assert!(!resolve_scan_options(Some(options)).include_antigravity);
