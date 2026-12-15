@@ -1,7 +1,7 @@
 ---
 name: agentwatcher
 description: 通过 AgentWatcher CLI 开启、接续和测试持久任务：登记已讨论的 roadmap、领取节点、提交 handoff、读取通知并等待人工确认；也可查询本机 AI 会话、用量、导出接续上下文、生成建议回复和生成图片。用户说用 AgentWatcher 开任务、沿路线施工、测试工作流、查看会话或生成图片时使用。
-version: 8
+version: 9
 ---
 
 # AgentWatcher 任务执行与会话查询
@@ -77,7 +77,7 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 | `agentwatcher-cli workflow plugin --name <插件名> --command <命令ID> --file <JSON或->` | 调用已挂载且启用的插件描述文件声明的命令 ID；只执行声明过的 ID，不接收任意 program/args |
 | `agentwatcher-cli workflow restore --file <备份包> --confirm` | 服务停止后从备份恢复数据库；保留旧库并暂停恢复的项目，需显式 confirm |
 
-会话 ID 形如 `opencode:abc123`，从 `session list` 的输出里拿，跨次调用稳定。所有按 ID 查询的命令（show / usage / handoff export / suggest）对 Codex 会话额外接受深链形态 `codex://threads/<uuid>` 与裸 UUID，会自动换算成 `codex:<uuid>`；裸 UUID 一律按 Codex 解释。
+会话 ID 形如 `opencode:abc123`，从 `session list` 的输出里拿，跨次调用稳定。所有按 ID 查询的命令（show / usage / handoff export / suggest）对 Codex 会话额外接受深链形态 `codex://threads/<uuid>` 与裸 UUID，会自动换算成 `codex:<uuid>`；裸 UUID 一律按 Codex 解释。ChatGPT 云端对话的编号形如 `chatgpt:<uuid>`，裸 UUID 不按它兜底，要带前缀写。
 
 `session list` 的 `data` 形如 `{ "sessions": [...], "total": <条数> }`。每个条目的时间有两份口径：`timeLabel` 是相对天数（如 `140d`，给人看的），`updatedMs` 是最后更新的毫秒时间戳（给程序用的）。要按日期范围搜会话（比如某个月），用 `updatedMs` 过滤，别拿 `timeLabel` 换算。
 
@@ -156,16 +156,16 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 
 ## 内容分级
 
-`session list` 只有元数据（状态、标题、工作区、时间、用量）。`session show` 默认到预览级（标题、状态、最后用户输入、AI 摘要）。`--content` 才有正文：OpenCode / ZCode 给完整 transcript 的导出文件路径（Markdown，可直接读文件），其他 provider 给原始会话文件路径（JSONL，需要自己解析）；Codex 的 `.jsonl.zst` 归档会先解压出一份 JSONL 副本再给路径（同时保留 `rawSessionArchive` 指向原始压缩档）。
+`session list` 只有元数据（状态、标题、工作区、时间、用量）。`session show` 默认到预览级（标题、状态、最后用户输入、AI 摘要）。`--content` 才有正文：OpenCode / ZCode 给完整 transcript 的导出文件路径（Markdown，可直接读文件），其他 provider 给原始会话文件路径（JSONL，需要自己解析）；Codex 的 `.jsonl.zst` 归档会先解压出一份 JSONL 副本再给路径（同时保留 `rawSessionArchive` 指向原始压缩档）。ChatGPT 云端对话（`chatgpt:<uuid>`）给导出的 Markdown 文件路径，里面有全部消息和报告正文。
 
 ## 跨机器读取
 
-CLI 不联网、不监听端口，只读本机数据源；AgentWatcher 没有可供远程直连的服务，也没有计划开。要读另一台电脑上的会话，经你既有的 SSH 通道登录那台机器，在远端跑同一套 CLI：`agentwatcher-cli session list` 找 id，`agentwatcher-cli session show <id> --content` 看正文，`agentwatcher-cli handoff export <id>` 导出完整上下文文件，再用 scp / sftp 取回本机。远端没装 CLI 时，先在那台机器的 AgentWatcher 仓库构建并执行 `agentwatcher-cli install-cli`。SSH 通道、端口映射与连接包是用户环境的事实，不归本技能管；不要因此发明新的远程访问协议或端口。
+CLI 不监听端口；除读 ChatGPT 云端对话正文的命令外只读本机数据源、不联网；AgentWatcher 没有可供远程直连的服务，也没有计划开。要读另一台电脑上的会话，经你既有的 SSH 通道登录那台机器，在远端跑同一套 CLI：`agentwatcher-cli session list` 找 id，`agentwatcher-cli session show <id> --content` 看正文，`agentwatcher-cli handoff export <id>` 导出完整上下文文件，再用 scp / sftp 取回本机。远端没装 CLI 时，先在那台机器的 AgentWatcher 仓库构建并执行 `agentwatcher-cli install-cli`。SSH 通道、端口映射与连接包是用户环境的事实，不归本技能管；不要因此发明新的远程访问协议或端口。
 
 ## 守则
 
 - 只读命令：`session list` / `session show` / `session usage` / `suggest prompt` / `skill list` / `skill status` / `skill print` / `service status`（不启动服务）。
-- 写盘命令：`handoff export` 写系统临时目录的 `AgentWatcher\handoff-sources\`（每次导出生成新文件），对 `.jsonl.zst` 归档取正文时在同目录写解压副本；全历史 `session list`（`--active-days 0` 或 `--include-archived`）写 `AgentWatcher\cli-scan-cache\` 下的跨进程扫描缓存（120 秒有效）；`skill install` / `skill remove` 只动宿主的 `agentwatcher` 技能目录；`imagegen generate` 写 `--out` 指定路径，缺省写系统临时目录 `AgentWatcher\imagegen\`。
+- 写盘命令：`handoff export` 写系统临时目录的 `AgentWatcher\handoff-sources\`（每次导出生成新文件），对 `.jsonl.zst` 归档取正文时在同目录写解压副本；ChatGPT 云端对话的 `session show chatgpt:<编号> --content` 和 `handoff export chatgpt:<编号>` 会启动一次无窗口的 Chrome、带着登录档访问一次 ChatGPT、往 `handoff-sources\chatgpt\` 写一个 Markdown 文件，登录档和 Chrome 的位置可以用环境变量 `AGENTWATCHER_CHATGPT_PROFILE`、`AGENTWATCHER_CHATGPT_CHROME` 指定；全历史 `session list`（`--active-days 0` 或 `--include-archived`）写 `AgentWatcher\cli-scan-cache\` 下的跨进程扫描缓存（120 秒有效）；`skill install` / `skill remove` 只动宿主的 `agentwatcher` 技能目录；`imagegen generate` 写 `--out` 指定路径，缺省写系统临时目录 `AgentWatcher\imagegen\`。
 - 计费命令：`suggest generate` 不写盘，但会真实调用外部模型、消耗该 agent 账号的用量。不要在一个循环里反复调用；同一条会话要换一条建议时加 `--avoid <上一条>`，而不是重试。两条通道的 token 口径不同：采样送整段历史，exec 只送尾部 4 轮，长会话用 exec 更省。`--via codex` 走的是 Codex 账号，即使源会话属于别的 agent。`imagegen generate` 与它同级计费：走 Codex 账号、产生编排 token 用量，批量出图逐张调用即可。
 - 要最新状态就重新执行 `session list`。全历史模式的同参数查询 120 秒内可能读到缓存快照，需要确保重新扫描时加 `--no-cache`；默认 7 天窗口的查询不缓存。
 - 原有会话查询不启动后台服务；工作流命令会按需启动任务服务，不要求 AgentWatcher 桌面程序运行。`node.launch` 和 `review.launch` 会真实调用 Codex 并产生用量。

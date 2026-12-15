@@ -315,6 +315,7 @@ const KNOWN_PROVIDERS: &[&str] = &[
     "zcode",
     "workbuddy",
     "antigravity",
+    "chatgpt",
 ];
 
 fn handoff_request_for(session: &AgentSession) -> HandoffSourceContextRequest {
@@ -370,7 +371,9 @@ pub fn session_show(id: &str, content: bool) {
 
 fn content_block_for(session: &AgentSession) -> serde_json::Value {
     let provider = session.provider.as_str();
-    if provider == "opencode" || provider == "zcode" || provider == "antigravity" {
+    // ChatGPT 云端对话也走这一支：读一次对话并导出成 Markdown。它会启动一次无窗口的
+    // Chrome、访问一次 ChatGPT，是少数会联网的 --content。
+    if provider == "opencode" || provider == "zcode" || provider == "antigravity" || provider == "chatgpt" {
         let request = handoff_request_for(session);
         return match prepare_handoff_source_context_blocking(request) {
             Ok(context) => serde_json::to_value(&context).expect("context always serializes"),

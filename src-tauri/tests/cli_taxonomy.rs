@@ -572,3 +572,15 @@ fn session_list_parses_exclude_playground_flag() {
     };
     assert!(!exclude_playground);
 }
+
+#[test]
+fn session_list_help_names_chatgpt() {
+    let help = Cli::command()
+        .find_subcommand("session")
+        .and_then(|session| session.find_subcommand("list"))
+        .expect("session list exists")
+        .clone()
+        .render_help()
+        .to_string();
+    assert!(help.contains("chatgpt"), "session list --help 应列出 chatgpt：{help}");
+}

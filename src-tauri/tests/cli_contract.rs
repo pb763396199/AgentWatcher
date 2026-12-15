@@ -370,3 +370,58 @@ fn json_session_list_exclude_playground_keeps_envelope() {
     assert_eq!(envelope["ok"], true);
     assert!(envelope["data"]["sessions"].is_array());
 }
+
+#[test]
+fn json_session_list_chatgpt_has_no_body_and_no_account() {
+    // 清单只给卡片级元数据：ChatGPT 云端对话的正文在云端，列表这一步不读；
+    // 编号里只有对话编号，不带目录表里的账号主机编号。
+    // 没装桌面端的机器上列表是空的，测试照样过。
+    let (envelope, _stderr, code) = run_cli(&[
+        "--format",
+        "json",
+        "session",
+        "list",
+        "--provider",
+        "chatgpt",
+        "--active-days",
+        "0",
+    ]);
+    assert_eq!(code, Some(0), "list must exit 0");
+    assert_eq!(envelope["ok"], true, "envelope: {envelope}");
+    let sessions = envelope["data"]["sessions"]
+        .as_array()
+        .expect("data.sessions must be an array");
+    for session in sessions {
+        assert_eq!(session["provider"], "chatgpt");
+        let id = session["id"].as_str().expect("id is a string");
+        let (prefix, thread_id) = id.split_once(':').expect("id has exactly one colon");
+        assert_eq!(prefix, "chatgpt");
+        assert!(!thread_id.contains(':'), "id must not carry a host id: {id}");
+        assert!(
+            session.get("lastUserMessage").is_none(),
+            "list must not leak last user message"
+        );
+        assert!(
+            session.get("lastAiMessage").is_none(),
+            "list must not leak last AI message"
+        );
+        assert!(session["workspacePath"].is_null());
+        assert_eq!(session["messageCount"], 0);
+    }
+}
+
+#[test]
+fn json_session_show_unknown_chatgpt_id_fails_in_envelope() {
+    let (envelope, _stderr, code) = run_cli(&[
+        "--format",
+        "json",
+        "session",
+        "show",
+        "chatgpt:00000000-0000-4000-8000-000000000000",
+    ]);
+    assert_eq!(code, Some(1), "not found must exit 1");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["command"], "session show");
+    assert_eq!(envelope["error"]["code"], "session_not_found");
+    assert!(envelope["data"].is_null());
+}
