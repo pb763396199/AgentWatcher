@@ -1223,9 +1223,56 @@
     .queue-shell {
       min-height: 0;
       display: grid;
-      grid-template-rows: 26px minmax(0, 1fr) 28px;
+      grid-template-rows: auto 26px minmax(0, 1fr) 28px;
       overflow: hidden;
       background: #1f1f1f;
+    }
+
+    .queue-shell > .queue-meta { grid-row: 2; }
+    .queue-shell > .session-scroll { grid-row: 3; }
+
+    .chatgpt-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      margin: 6px 10px 0;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .chatgpt-banner-text {
+      flex: 1 1 180px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .chatgpt-banner-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chatgpt-banner-btn {
+      height: 24px;
+      padding: 0 9px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-3);
+      color: var(--text);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .chatgpt-banner-btn:hover,
+    .chatgpt-banner-btn:focus-visible {
+      border-color: var(--focus);
+      color: #ffffff;
     }
 
     .queue-meta {
@@ -5980,6 +6027,10 @@
         </nav>
 
         <section class="queue-shell">
+          <div class="chatgpt-banner" id="chatgptBanner" role="status" data-state="unknown" hidden>
+            <span class="chatgpt-banner-text" id="chatgptBannerText"></span>
+            <span class="chatgpt-banner-actions" id="chatgptBannerActions"></span>
+          </div>
           <div class="queue-meta"><span><strong id="visibleNow">9</strong> <span id="visibleLabel">visible now</span></span><span><strong id="queueNow">42</strong> <span id="queueLabel">in scroll queue</span></span></div>
           <div class="session-scroll" id="sessionScroll" aria-label="Scrollable session queue">
             <section class="lane waiting" data-status="waiting" data-total="8">
@@ -6636,6 +6687,9 @@
     const includeChatgpt = document.getElementById('includeChatgpt');
     const chatgptProfileDir = document.getElementById('chatgptProfileDir');
     const chatgptChromePath = document.getElementById('chatgptChromePath');
+    const chatgptBanner = document.getElementById('chatgptBanner');
+    const chatgptBannerText = document.getElementById('chatgptBannerText');
+    const chatgptBannerActions = document.getElementById('chatgptBannerActions');
     const includePlayground = document.getElementById('includePlayground');
     const hideArchived = document.getElementById('hideArchived');
     const workspacePathBlacklist = document.getElementById('workspacePathBlacklist');
@@ -6958,6 +7012,21 @@
       performanceUpdateSpeed: 'normal'
     };
     let settings = loadSettings();
+    // ChatGPT 云端对话的登录状态只放内存，不进 localStorage。
+    const chatGptLogin = {
+      state: 'unknown',
+      message: '',
+      // 这一轮显示过「没登录」「被占」这类提醒没有。显示过，恢复后才报一句「已登录」。
+      shown: false,
+      checking: false,
+      recheck: false,
+      pollTimer: 0,
+      pollPhase: '',
+      pollStartedAt: 0,
+      closeArmed: false,
+      hideTimer: 0
+    };
+    let chatGptStartupChecked = false;
     const i18n = {
       en: {
         allSessions: 'All agent sessions', watched: '83 workspaces watched', filterActive: 'Workspace filter active', waitingChip: '8 waiting', workspace: 'Workspace', allWorkspaces: 'All workspaces', perRow: 'Per row', visibleNow: 'visible now', inQueue: 'in scroll queue', sessions: 'sessions', updated: 'Updated 2s ago', workspacePrefix: 'Workspace: ', overflow: 'Scroll continues by priority: waiting, running, idle', priority: 'priority', live: 'live', quiet: 'quiet', waiting: 'Waiting', running: 'Running', idle: 'Idle', all: 'All', wait: 'Wait', run: 'Run', col: 'col', cols: 'cols', perRowButton: '/ row', iconsPerRow: 'icons per row', windowSize: 'Window size', openWorkspace: 'Open VS Code workspace: ', openingAgents: 'Opening session...', openedAgents: 'Session opened', themeLight: 'Light theme', themeDark: 'Dark theme', settings: 'Settings', appearance: 'Appearance', language: 'Language', theme: 'Theme', layout: 'Layout', horizontal: 'Horizontal', vertical: 'Vertical', agentTaskFlipSpeed: 'Flip speed (ms)', lastUser: 'Last user', lastAi: 'Last AI', noUserMessage: 'No user message captured', noAiMessage: 'No AI message captured', tailOnly: 'tail', errorExcerpt: 'error', windowBehavior: 'Window', alwaysOnTop: 'Always on top', dataSources: 'Data', includeCopilot: 'VS Code Copilot sessions', includeCopilotCli: 'Copilot CLI sessions', includeClaude: 'Claude sessions', hideArchived: 'Hide archived', scanLimits: 'Scan limits', activeWindowDays: 'Active window (days)', maxSessions: 'Sessions per provider', refreshInterval: 'Refresh interval (sec)', settingsSaved: 'Settings updated', maxCardsPerRow: 'Max cards per row', waitingAlertSize: 'Waiting alert size', waitingAlertDuration: 'Waiting alert duration (sec)', small: 'Small', medium: 'Medium', large: 'Large', waitingAlertAria: 'New waiting session', handoffCreate: 'Create handoff session...', handoffCopyId: 'Copy session ID', handoffCopiedId: 'Session ID copied', handoffCopyPrompt: 'Copy handoff prompt', handoffPackageSession: 'Package session for cross-PC handoff', handoffPackaging: 'Packaging session...', handoffPackagedClipboard: 'Packaged and copied to clipboard; paste to send', handoffPackagedNoClipboard: 'Packaged, but clipboard write failed; file at', handoffPackagePreviewOnly: 'Packaging is unavailable in browser preview', handoffOpenSource: 'Open source session', analyticsOpenEntry: 'Session analytics', analyticsPanelTitle: 'Session analytics', analyticsPanelSub: 'Full session lifecycle', analyticsUsageTitle: 'Usage timeline', analyticsUsageNote: 'Gross input by model (incl. cache reads)', analyticsGAuto: 'Auto', analyticsGHour: 'Hour', analyticsG6h: '6h', analyticsGDay: 'Day', analyticsByType: 'By type', analyticsByModel: 'By model', analyticsByTool: 'Top tools', analyticsCacheRead: 'Cache read', analyticsFreshInput: 'Fresh input', analyticsOutput: 'Output', analyticsCtxTitle: 'Context usage', analyticsRhythmTitle: 'Activity rhythm', analyticsCompact: 'compact', analyticsDegraded: 'Timeline downsampled (call budget exceeded)', analyticsNoTimeline: 'No usage timeline from this data source', analyticsChipHint: 'Click to toggle this model on the timeline', analyticsWindowLimit: 'window {tokens}', analyticsTipIn: 'in', analyticsTipOut: 'out', analyticsTipCtx: 'ctx end', analyticsModelCallsUnit: 'calls', analyticsToolNoteRest: '{count} more calls not listed', analyticsLoadFailed: 'Failed to load session lifecycle', analyticsNoSession: 'No source session for analytics', analyticsTrajTitle: 'Trajectory lanes', analyticsTrajNote: 'Click a lane to expand merged detail (area=input, line=context)', analyticsTrajMain: 'Main agent', analyticsTrajGuardians: 'guardian reviewers', analyticsTrajApprox: '(est.)', analyticsTrajDetailCap: 'area=input · line=ctx', analyticsTrajLoading: 'loading…', analyticsTrajWaitEstimate: 'waiting (estimated)', analyticsTrajParallel: 'Active subagents over time (peak {peak})', analyticsTrajExpand: '{count} subagents · {total} · peak {peak} ▸', analyticsTrajCollapse: 'Collapse subagents ▾', analyticsTrajTruncated: 'list truncated', analyticsTrajNoAgents: 'No subagents in this session', analyticsAgentsTitle: 'Subagent cost ranking', analyticsAgentsNote: 'by gross input, incl. efficiency (out/in)', analyticsAgentsColAgent: 'Agent', analyticsAgentsColModel: 'Model', analyticsAgentsColIn: 'Gross input', analyticsAgentsColOut: 'Output', analyticsAgentsColEff: 'Eff.', analyticsAgentsColTurns: 'Turns', analyticsAgentsColTools: 'Tools', analyticsAgentsColSpan: 'Active', analyticsAgentsTotal: 'Total', analyticsAgentsExpand: 'Expand {count} rows ▸', analyticsAgentsCollapse: 'Collapse ▾', handoffTitle: 'Create handoff session', handoffNewSessionIn: 'New session in', handoffWithProvider: 'with', handoffLatestSnapshot: 'Latest snapshot', handoffSourceLocator: 'Source locator', handoffPreview: 'Preview', handoffCopy: 'Copy', handoffLaunch: 'Launch', handoffSaveTodo: 'Save Todo', handoffPromptPreview: 'Prompt preview', handoffTaskPlaceholder: 'What would you like session B to do?', handoffWorkspacePlaceholder: 'Search or paste workspace path', handoffUsePastedPath: 'Use pasted path', handoffNoWorkspace: 'No matching workspace', handoffSelected: 'selected', handoffCopied: 'Copied handoff prompt', handoffClipboardFallback: 'Clipboard write failed; prompt is selected', handoffLaunching: 'Launching handoff...', handoffLaunched: 'Handoff launch requested', handoffNoSession: 'No source session selected', handoffOpenFailed: 'Handoff panel failed to open', handoffSelectWorkspace: 'Select workspace', handoffAgentsLabel: 'Copilot Editor', handoffCodeChatLabel: 'Copilot CLI Editor', handoffClaudeLabel: 'Claude Code Editor', handoffAgentsDescription: 'Open Copilot in a VS Code editor tab and insert the handoff prompt', handoffCodeChatDescription: 'Open a Copilot CLI editor tab and insert the handoff prompt', handoffClaudeDescription: 'Open Claude Code in a VS Code editor tab', bridgeTitle: 'VS Code Bridge', suggestionMenuRegen: 'Generate AI reply', suggestionMenuViaCodex: 'Generate with Codex', suggestionMenuRegenHint: 'Uses the {agent} model that owns this session', suggestionMenuViaCodexHint: 'Reads this session transcript but generates with Codex (tail turns only)', suggestionDismiss: 'Dismiss suggestion', suggestionNoSend: 'No send channel for this agent - copied to clipboard', suggestionFailed: 'Suggestion generation failed', suggestionMenuAuto: 'Auto-answer options for this session', suggestionMenuAutoReply: 'Auto-reply this session', suggestionAutoReplyOn: 'Enable auto-reply for this session', suggestionAutoReplyOff: 'Disable auto-reply for this session', suggestionAutoReplyEnabled: 'Auto-reply is on for this session', suggestionAutoReplyDisabled: 'Auto-reply is off for this session', suggestionAutoReplyHint: 'When the session stops working, generate a reply and send it back automatically', suggestionGenerating: 'Generating suggestion...', suggestionAutoOn: 'Auto-answer on for this session', suggestionAutoOff: 'Auto-answer off for this session', suggestionPreviewOnly: 'AI suggestions need the desktop app', replyBoxPlaceholder: 'Type a reply… (AI suggestion fills in when ready)', replyBoxSend: 'Send', suggestionReady: 'AI suggestion ready - hover to see it', suggestionPreviewLabel: 'AI Suggested Reply', suggestionCopy: 'Copy', suggestionSend: 'Send', suggestionRegen: 'New', suggestionCopied: 'Suggestion copied', suggestionSent: 'Sent to the session', suggestionSending: 'Sending...', suggestionQuestionLabel: 'Pick an option', bridgePreviewOnly: 'Preview only', bridgeChecking: 'Checking...', bridgeInstalled: 'Bridge installed', bridgeNeedsUpdate: 'Bridge update available', bridgeNotInstalled: 'Bridge not installed', bridgeInstall: 'Install', bridgeUpdate: 'Update', bridgeRetry: 'Retry', bridgeInstalling: 'Installing...', bridgeInstallFailed: 'Bridge install failed', todoWindowTitle: 'AI Task Input', todoWindowSubtitle: 'Workspace todo queue', todoOpen: 'Open Todo', todoReadyNudge: 'Ready todo in ', todoRefresh: 'Refresh', todoUsePath: 'Use Path', todoCancel: 'Cancel', todoAdd: 'Add', todoSave: 'Save', todoActive: 'Active', todoShowDone: 'Done', todoTitlePlaceholder: 'Task title', todoDescriptionPlaceholder: 'Task notes', todoAcceptancePlaceholder: 'Completion standard', todoPathPlaceholder: 'Paste workspace path', todoNoWorkspace: 'Choose workspace', todoEmpty: 'No active todo for this workspace', todoNoDone: 'No completed todo yet', todoPendingReview: 'Needs confirmation', todoPromptPreview: 'Prompt', todoDispatch: 'Launch', todoComplete: 'Done', todoRetry: 'Rework', todoBlock: 'Block', todoUnblock: 'Unblock', todoDelete: 'Delete', todoEdit: 'Edit', todoSaved: 'Todo saved', todoLaunched: 'Todo launch requested', todoCopied: 'Prompt copied', todoBlocked: 'Blocked', todoDone: 'Completed', todoReady: 'Ready', todoRunning: 'Running', todoReview: 'Review', todoUnbound: 'dispatched, unbound', todoBound: 'bound session', todoCountsText: 'active {active} / done {done}', todoCreateFromHandoff: 'Saved handoff as todo',
@@ -12346,6 +12415,212 @@
       if (options.reschedule) scheduleSessionRefresh();
       if (options.refresh !== false && settingRequiresSessionRefresh(key)) refreshSessions(true);
       if (options.announce) showToast(t('settingsSaved'));
+      if (key === 'chatgptProfileDir' || key === 'chatgptChromePath') {
+        // 换了登录档或 Chrome，停掉对旧登录窗口的监视，按新设置重查一次。
+        stopChatGptLoginPolling();
+        renderChatGptBanner();
+        if (settings.includeChatgpt) checkChatGptLogin();
+      } else if (key === 'language' || key === 'includeChatgpt') {
+        renderChatGptBanner();
+      }
+    }
+
+    // ---------- ChatGPT 云端对话：登录提醒 ----------
+    const CHATGPT_LOGIN_POLL_MS = 1000;
+    const CHATGPT_LOGIN_POLL_APPEAR_TIMEOUT_MS = 20000;
+
+    function chatGptBannerTextKey(state) {
+      return {
+        not_logged_in: 'chatgptBannerNotLoggedIn',
+        expired: 'chatgptBannerNotLoggedIn',
+        profile_busy: 'chatgptBannerBusy',
+        chrome_missing: 'chatgptBannerChromeMissing',
+        api_changed: 'chatgptBannerApiChanged',
+        other_account: 'chatgptBannerOtherAccount'
+      }[state] || '';
+    }
+
+    function chatGptBannerButton(labelKey, action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chatgpt-banner-btn';
+      button.dataset.chatgptAction = action;
+      button.textContent = t(labelKey);
+      return button;
+    }
+
+    // 按登录状态决定横幅显示什么。开关关着、状态还不知道时都藏着。
+    function renderChatGptBanner() {
+      const state = chatGptLogin.state;
+      chatgptBanner.dataset.state = state === 'logged_in' ? 'ok' : state;
+      if (!settings.includeChatgpt || state === 'unknown') {
+        chatgptBanner.hidden = true;
+        return;
+      }
+      if (state === 'logged_in') {
+        // 之前提醒过，恢复后报一句「已登录」，两秒后收起。
+        if (!chatGptLogin.shown) {
+          chatgptBanner.hidden = true;
+          return;
+        }
+        chatGptLogin.shown = false;
+        chatgptBannerText.textContent = t('chatgptBannerLoggedIn');
+        chatgptBannerActions.replaceChildren();
+        chatgptBanner.hidden = false;
+        window.clearTimeout(chatGptLogin.hideTimer);
+        chatGptLogin.hideTimer = window.setTimeout(() => {
+          if (chatGptLogin.state === 'logged_in') chatgptBanner.hidden = true;
+        }, 2000);
+        return;
+      }
+      const textKey = chatGptBannerTextKey(state);
+      if (!textKey) {
+        chatgptBanner.hidden = true;
+        return;
+      }
+      window.clearTimeout(chatGptLogin.hideTimer);
+      chatGptLogin.shown = true;
+      chatgptBannerText.textContent = t(textKey);
+      // 后端给的具体原因挂在提示里，比如读完整记录时数据认不出。
+      chatgptBanner.title = chatGptLogin.message && chatGptLogin.message !== chatgptBannerText.textContent
+        ? chatGptLogin.message
+        : '';
+      const buttons = [];
+      if (state === 'not_logged_in' || state === 'expired' || state === 'other_account') {
+        buttons.push(chatGptBannerButton('chatgptActionLogin', 'login'));
+      } else if (state === 'profile_busy') {
+        buttons.push(chatGptBannerButton('chatgptActionRetryBusy', 'retry'));
+        buttons.push(chatGptBannerButton(chatGptLogin.closeArmed ? 'chatgptActionConfirmClose' : 'chatgptActionClose', 'close'));
+      } else if (state === 'chrome_missing') {
+        buttons.push(chatGptBannerButton('chatgptActionSettings', 'settings'));
+      } else if (state === 'api_changed') {
+        buttons.push(chatGptBannerButton('chatgptActionRetryShort', 'retry'));
+      }
+      chatgptBannerActions.replaceChildren(...buttons);
+      chatgptBanner.hidden = false;
+    }
+
+    function setChatGptLoginState(state, message = '') {
+      if (state !== 'profile_busy') chatGptLogin.closeArmed = false;
+      chatGptLogin.state = state;
+      chatGptLogin.message = String(message || '');
+      renderChatGptBanner();
+    }
+
+    // 查一次登录状态。会启动一次无窗口的 Chrome，几秒钟。查的过程中又被叫到，查完再补一次。
+    async function checkChatGptLogin() {
+      if (!tauriInvoke || isChildWindow()) return;
+      if (chatGptLogin.checking) {
+        chatGptLogin.recheck = true;
+        return;
+      }
+      chatGptLogin.checking = true;
+      try {
+        const status = await tauriInvoke('check_chatgpt_login', {
+          profileDir: settings.chatgptProfileDir,
+          chromePath: settings.chatgptChromePath
+        });
+        setChatGptLoginState(String(status?.state || 'api_changed'), status?.message);
+      } catch (error) {
+        setChatGptLoginState('api_changed', String(error));
+      } finally {
+        chatGptLogin.checking = false;
+        if (chatGptLogin.recheck) {
+          chatGptLogin.recheck = false;
+          checkChatGptLogin();
+        }
+      }
+    }
+
+    async function openChatGptLoginWindow() {
+      try {
+        await tauriInvoke('open_chatgpt_login_window', {
+          profileDir: settings.chatgptProfileDir,
+          chromePath: settings.chatgptChromePath
+        });
+      } catch (error) {
+        showToast(String(error));
+        return;
+      }
+      startChatGptLoginPolling();
+    }
+
+    // 登录窗口开着时每秒看一次登录档的锁文件：先等它出现（窗口起来了），再等它消失（用户关了窗口）。
+    function startChatGptLoginPolling() {
+      window.clearInterval(chatGptLogin.pollTimer);
+      chatGptLogin.pollPhase = 'appear';
+      chatGptLogin.pollStartedAt = Date.now();
+      chatGptLogin.pollTimer = window.setInterval(pollChatGptProfileLock, CHATGPT_LOGIN_POLL_MS);
+    }
+
+    function stopChatGptLoginPolling() {
+      window.clearInterval(chatGptLogin.pollTimer);
+      chatGptLogin.pollTimer = 0;
+      chatGptLogin.pollPhase = '';
+    }
+
+    async function pollChatGptProfileLock() {
+      if (!settings.includeChatgpt) {
+        stopChatGptLoginPolling();
+        return;
+      }
+      let locked = true;
+      try {
+        locked = (await tauriInvoke('chatgpt_profile_lock_state', { profileDir: settings.chatgptProfileDir })) !== false;
+      } catch (error) {
+        return;
+      }
+      if (chatGptLogin.pollPhase === 'appear') {
+        if (locked) {
+          chatGptLogin.pollPhase = 'release';
+        } else if (Date.now() - chatGptLogin.pollStartedAt > CHATGPT_LOGIN_POLL_APPEAR_TIMEOUT_MS) {
+          // 窗口没起来，或者一闪就关了：不再等，直接查一次登录收尾。
+          stopChatGptLoginPolling();
+          checkChatGptLogin();
+        }
+        return;
+      }
+      if (!locked) {
+        stopChatGptLoginPolling();
+        checkChatGptLogin();
+      }
+    }
+
+    // 「帮我关掉」：第一下只换文字，第二下才真的结束进程。
+    async function closeChatGptBrowsers() {
+      if (!chatGptLogin.closeArmed) {
+        chatGptLogin.closeArmed = true;
+        renderChatGptBanner();
+        return;
+      }
+      chatGptLogin.closeArmed = false;
+      let result = null;
+      try {
+        result = await tauriInvoke('close_chatgpt_profile_browsers', { profileDir: settings.chatgptProfileDir });
+      } catch (error) {
+        showToast(String(error));
+        return;
+      }
+      if (!Number(result?.closed)) {
+        showToast(t('chatgptCloseNone'));
+        return;
+      }
+      await checkChatGptLogin();
+    }
+
+    function handleChatGptBannerClick(event) {
+      const button = event.target.closest('[data-chatgpt-action]');
+      if (!button) return;
+      const action = button.dataset.chatgptAction;
+      if (action === 'login') {
+        void openChatGptLoginWindow();
+      } else if (action === 'retry') {
+        void checkChatGptLogin();
+      } else if (action === 'close') {
+        void closeChatGptBrowsers();
+      } else if (action === 'settings' && settingsPanel.hidden) {
+        settingsToggle.click();
+      }
     }
 
     async function applyAlwaysOnTopSetting() {
@@ -18711,6 +18986,11 @@ function analyticsRememberSession(normalized) {
 
       try {
         const sessions = await tauriInvoke('scan_sessions', { options: scanOptions() });
+        if (!chatGptStartupChecked) {
+          // 一次启动只查一次登录；之后靠开关和设置的变更触发。
+          chatGptStartupChecked = true;
+          if (settings.includeChatgpt) checkChatGptLogin();
+        }
         lastRefreshMs = Date.now();
         const visibleSessions = watcherVisibleSessions(sessions);
         const waitingAlerts = collectNewWaitingAlerts(visibleSessions);
@@ -18873,6 +19153,7 @@ function analyticsRememberSession(normalized) {
       perfProcesses.addEventListener('pointerdown', startPerformanceColumnResize);
     } else {
       tauriListen?.('agentwatcher-preview-hover', cancelSessionPreviewHide).catch(() => {});
+      renderChatGptBanner();
       tauriListen?.('agentwatcher-preview-close', () => { sessionPreviewDesiredVisible = false; }).catch(() => {});
       tauriListen?.('agentwatcher-sessions-changed', scheduleEventRefresh).catch(() => {});
       tauriListen?.('agentwatcher-suggestions-updated', event => {
@@ -19272,7 +19553,14 @@ function analyticsRememberSession(normalized) {
       includeZcode.addEventListener('change', () => updateSetting('includeZcode', includeZcode.checked, { announce: true }));
       includeWorkbuddy.addEventListener('change', () => updateSetting('includeWorkbuddy', includeWorkbuddy.checked, { announce: true }));
       includeAntigravity.addEventListener('change', () => updateSetting('includeAntigravity', includeAntigravity.checked, { announce: true }));
-      includeChatgpt.addEventListener('change', () => updateSetting('includeChatgpt', includeChatgpt.checked, { announce: true }));
+      includeChatgpt.addEventListener('change', () => {
+        const wasOff = !settings.includeChatgpt;
+        updateSetting('includeChatgpt', includeChatgpt.checked, { announce: true });
+        // 开关从关变开时马上查一次登录；关掉时不再盯着登录窗口。
+        if (settings.includeChatgpt && wasOff) checkChatGptLogin();
+        if (!settings.includeChatgpt) stopChatGptLoginPolling();
+      });
+      chatgptBannerActions.addEventListener('click', handleChatGptBannerClick);
       chatgptProfileDir.addEventListener('change', () => updateSetting('chatgptProfileDir', chatgptProfileDir.value.trim(), { announce: true, refresh: false }));
       chatgptChromePath.addEventListener('change', () => updateSetting('chatgptChromePath', chatgptChromePath.value.trim(), { announce: true, refresh: false }));
       includePlayground.addEventListener('change', () => updateSetting('includePlayground', includePlayground.checked, { announce: true }));

@@ -30,6 +30,8 @@ use crate::{spawn_in_kill_on_close_job, KillOnCloseJob};
 
 /// 标签页的落地页。和接口同域名，网页才会带着登录去请求；选它是因为它比首页轻得多。
 const CHATGPT_LANDING_URL: &str = "https://chatgpt.com/robots.txt";
+/// 落地页的协议和主机。等页面加载完时拿它认「真的到了 chatgpt.com」。
+const CHATGPT_ORIGIN: &str = "https://chatgpt.com";
 /// 等调试端口就绪的时间上限。实测 0.4 秒就绪。
 const DEVTOOLS_READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// 等落地页加载完的时间上限。实测 1 到 2 秒。
@@ -47,6 +49,12 @@ const PROCESS_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// 结束进程后等锁文件消失的时间上限。
 const LOCK_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// 打开落地页最多试几次，两次之间等多久。导航被对端断开是偶发的，再试一次多半就好了。
+const LANDING_ATTEMPTS: usize = 3;
+const LANDING_RETRY_WAIT: Duration = Duration::from_secs(1);
+/// 页面里的请求因为网络失败时最多再试几次，两次之间等多久。只用在只读的请求上。
+const IN_PAGE_ATTEMPTS: usize = 3;
+const IN_PAGE_RETRY_WAIT: Duration = Duration::from_secs(1);
 /// 登录窗口的地址。不带任何自动化标记的普通 Chrome 窗口停在这里。
 const CHATGPT_LOGIN_URL: &str = "https://chatgpt.com/";
 /// Windows 上创建子进程时不弹控制台窗口。
@@ -147,8 +155,12 @@ pub fn chatgpt_profile_lock_state(profile_dir: &str) -> Result<bool, String> {
 /// 检查登录档里的 ChatGPT 登录还有没有效。约 1 秒。
 pub fn check_chatgpt_login(paths: &ChatgptBrowserPaths) -> Result<(), ChatgptAccessError> {
     with_headless_chrome(paths, |stream| {
-        let probe = evaluate(stream, LOGIN_PROBE_SCRIPT).map_err(network)?;
+        let probe = evaluate_with_retry(stream, LOGIN_PROBE_SCRIPT, IN_PAGE_RETRY_WAIT, is_network_outcome)
+            .map_err(|error| network_logged("探测登录", error))?;
         let status = probe.get("status").and_then(Value::as_i64).unwrap_or(0) as u16;
+        if status == 0 {
+            eprintln!("chatgpt: 页面里的登录请求三次都没发出去");
+        }
         let has_token = probe.get("hasToken").and_then(Value::as_bool).unwrap_or(false);
         login_state_from_probe(has_token, status)
     })
@@ -166,10 +178,13 @@ pub fn read_chatgpt_conversation(
     with_headless_chrome(paths, |stream| {
         stream
             .set_read_timeout(Some(CONVERSATION_IO_TIMEOUT))
-            .map_err(|error| error.to_string())
-            .map_err(network)?;
-        let outcome = evaluate(stream, &script).map_err(network)?;
+            .map_err(|error| network_logged("设置读取超时", error.to_string()))?;
+        let outcome = evaluate_with_retry(stream, &script, IN_PAGE_RETRY_WAIT, is_network_outcome)
+            .map_err(|error| network_logged("取对话", error))?;
         let status = outcome.get("status").and_then(Value::as_i64).unwrap_or(0);
+        if status == 0 {
+            eprintln!("chatgpt: 页面里的对话请求三次都没发出去");
+        }
         if status == -1 {
             // 探测时还有登录，请求时令牌没了，按没登录处理。
             return Err(ChatgptAccessError::NotLoggedIn);
@@ -212,13 +227,36 @@ pub fn close_chatgpt_profile_browsers(profile_dir: &str) -> Result<usize, String
             closed += 1;
         }
     }
-    // 等 Chrome 把锁文件放掉，免得紧接着的检查还看到「被占」。
+    release_profile_lock(&profile_dir, LOCK_RELEASE_TIMEOUT, || profile_holders(&profile_dir))?;
+    Ok(closed)
+}
+
+/// 结束进程后的收尾。等锁文件放掉；等不到再看一眼有没有进程还用着登录档：一个都没有，
+/// 就是 Chrome 被结束时来不及删的空锁文件，删掉它，下次检查才不会被误判成「被占」。
+/// 还有进程在用，或者查不到进程清单时，不动它。
+fn release_profile_lock(
+    profile_dir: &Path,
+    wait: Duration,
+    holders: impl Fn() -> Result<Vec<u32>, String>,
+) -> Result<(), String> {
     let lockfile = profile_dir.join("lockfile");
-    let deadline = Instant::now() + LOCK_RELEASE_TIMEOUT;
-    while lockfile.exists() && Instant::now() < deadline {
+    let deadline = Instant::now() + wait;
+    while lockfile.exists() {
+        match holders() {
+            Ok(active) if active.is_empty() => {
+                // 真被进程占着时删不掉，删不掉就留着。
+                let _ = std::fs::remove_file(&lockfile);
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(_) => return Ok(()),
+        }
+        if Instant::now() >= deadline {
+            return Ok(());
+        }
         std::thread::sleep(POLL_INTERVAL);
     }
-    Ok(closed)
+    Ok(())
 }
 
 /// 读一条云端对话并导出成接续来源用的 Markdown，落在
@@ -514,8 +552,16 @@ fn read_outcome_from_status(status: u16) -> Result<(), ChatgptAccessError> {
     }
 }
 
-fn network<T>(_: T) -> ChatgptAccessError {
+/// 把内部的错误文字归到「网络」这一档，同时写一行到标准错误。
+/// 交给界面的只有一句通用提醒，排查时要靠这一行知道是哪一步没成。
+fn network_logged(label: &str, error: String) -> ChatgptAccessError {
+    eprintln!("chatgpt: {label}没成：{error}");
     ChatgptAccessError::Network
+}
+
+/// 页面里的请求有没有发出去。脚本里的 `fetch` 失败时回的状态码是 0。
+fn is_network_outcome(value: &Value) -> bool {
+    value.get("status").and_then(Value::as_i64) == Some(0)
 }
 
 // ---------- 内部：调试协议 ----------
@@ -818,7 +864,7 @@ struct HeadlessChrome {
 
 impl HeadlessChrome {
     fn launch(paths: &ChatgptBrowserPaths) -> Result<Self, ChatgptAccessError> {
-        let port = free_loopback_port().map_err(network)?;
+        let port = free_loopback_port().map_err(|error| network_logged("找空闲端口", error))?;
         let mut command = Command::new(&paths.chrome_path);
         command
             .arg(format!("--remote-debugging-port={port}"))
@@ -860,21 +906,16 @@ fn with_headless_chrome<T>(
     let mut chrome = HeadlessChrome::launch(paths)?;
     let result = (|| {
         chrome.wait_ready()?;
-        let tab = devtools_http(chrome.port, "PUT", "/json/new?about:blank").map_err(network)?;
+        let tab = devtools_http(chrome.port, "PUT", "/json/new?about:blank")
+            .map_err(|error| network_logged("开标签页", error))?;
         let tab: Value = serde_json::from_str(&tab).map_err(|_| ChatgptAccessError::ApiChanged)?;
         let socket_url = tab
             .get("webSocketDebuggerUrl")
             .and_then(Value::as_str)
             .ok_or(ChatgptAccessError::ApiChanged)?;
-        let mut stream = websocket_connect(socket_url, SMALL_IO_TIMEOUT).map_err(network)?;
-        websocket_request(
-            &mut stream,
-            NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed),
-            "Page.navigate",
-            json!({ "url": CHATGPT_LANDING_URL }),
-        )
-        .map_err(network)?;
-        wait_page_ready(&mut stream)?;
+        let mut stream =
+            websocket_connect(socket_url, SMALL_IO_TIMEOUT).map_err(|error| network_logged("连标签页", error))?;
+        open_landing_page(&mut stream, LANDING_RETRY_WAIT)?;
         action(&mut stream)
     })();
     chrome.close();
@@ -926,19 +967,85 @@ impl HeadlessChrome {
     }
 }
 
-/// 等落地页加载完：每 200 毫秒问一次 `document.readyState`。
-fn wait_page_ready(stream: &mut TcpStream) -> Result<(), ChatgptAccessError> {
+/// 导航没成的原因。网络抖一下的隔一会儿再试可能就好了，其余的不再试。
+enum NavigateFailure {
+    Retryable(String),
+    Fatal(ChatgptAccessError),
+}
+
+/// 让标签页打开落地页并等它加载完。导航被对端断开，或者落到了浏览器自己的错误页上，
+/// 都算网络抖了一下：等 `retry_wait` 再试，最多 `LANDING_ATTEMPTS` 次。
+fn open_landing_page(stream: &mut TcpStream, retry_wait: Duration) -> Result<(), ChatgptAccessError> {
+    for attempt in 1..=LANDING_ATTEMPTS {
+        match navigate_landing_once(stream) {
+            Ok(()) => return Ok(()),
+            Err(NavigateFailure::Retryable(reason)) => {
+                eprintln!("chatgpt: 第 {attempt} 次打开落地页没成：{reason}");
+                if attempt == LANDING_ATTEMPTS {
+                    return Err(ChatgptAccessError::Network);
+                }
+                std::thread::sleep(retry_wait);
+            }
+            Err(NavigateFailure::Fatal(error)) => return Err(error),
+        }
+    }
+    Err(ChatgptAccessError::Network)
+}
+
+fn navigate_landing_once(stream: &mut TcpStream) -> Result<(), NavigateFailure> {
+    let navigated = websocket_request(
+        stream,
+        NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed),
+        "Page.navigate",
+        json!({ "url": CHATGPT_LANDING_URL }),
+    )
+    .map_err(|error| NavigateFailure::Fatal(network_logged("让标签页打开落地页", error)))?;
+    if let Some(error_text) = navigated.get("errorText").and_then(Value::as_str) {
+        if !error_text.is_empty() {
+            return Err(NavigateFailure::Retryable(format!("导航报 {error_text}")));
+        }
+    }
+    // 每 200 毫秒问一次。导航刚发出时标签页还是 about:blank，它的 readyState 本来就是 complete，
+    // 所以要等页面真的到了 chatgpt.com 并且加载完才算数。请求失败时落到浏览器自己的错误页上，
+    // 地址以 chrome-error: 开头。
     let deadline = Instant::now() + PAGE_READY_TIMEOUT;
     loop {
-        let state = evaluate(stream, "document.readyState").map_err(network)?;
-        if state.as_str() == Some("complete") {
-            return Ok(());
+        let state = evaluate(stream, "document.readyState + ' ' + location.protocol + '//' + location.host")
+            .map_err(|error| NavigateFailure::Fatal(network_logged("等落地页加载", error)))?;
+        let state = state.as_str().unwrap_or("");
+        if state.starts_with("complete ") {
+            if state.ends_with(CHATGPT_ORIGIN) {
+                return Ok(());
+            }
+            if state.contains("chrome-error:") {
+                return Err(NavigateFailure::Retryable("落到了浏览器的错误页上".to_string()));
+            }
         }
         if Instant::now() >= deadline {
-            return Err(ChatgptAccessError::Network);
+            eprintln!("chatgpt: 落地页 {} 秒内没有加载完", PAGE_READY_TIMEOUT.as_secs());
+            return Err(NavigateFailure::Fatal(ChatgptAccessError::Network));
         }
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// 在标签页里跑脚本，结果被 `failed` 认定为「没发出去」时隔 `retry_wait` 再跑一次，
+/// 最多 `IN_PAGE_ATTEMPTS` 次。只用在只读的请求上。
+fn evaluate_with_retry(
+    stream: &mut TcpStream,
+    expression: &str,
+    retry_wait: Duration,
+    failed: impl Fn(&Value) -> bool,
+) -> Result<Value, String> {
+    for attempt in 1..=IN_PAGE_ATTEMPTS {
+        let value = evaluate(stream, expression)?;
+        if attempt == IN_PAGE_ATTEMPTS || !failed(&value) {
+            return Ok(value);
+        }
+        eprintln!("chatgpt: 第 {attempt} 次在页面里发请求没发出去，隔一会儿再试");
+        std::thread::sleep(retry_wait);
+    }
+    unreachable!("the last attempt always returns")
 }
 
 /// 登录窗口和点卡片打开网页用的启动命令：不带调试端口、不带无窗口参数，不挂作业对象。
@@ -1403,6 +1510,193 @@ mod tests {
         let custom_text = custom.to_string_lossy().into_owned();
         assert_eq!(profile_only(Some(&custom_text)), custom);
         assert!(custom.is_dir());
+    }
+
+    #[test]
+    fn release_profile_lock_removes_only_an_empty_lock() {
+        struct TempRoot(PathBuf);
+        impl Drop for TempRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = TempRoot(
+            std::env::temp_dir().join(format!("agentwatcher-chatgpt-lock-test-{}", uuid::Uuid::new_v4())),
+        );
+        let profile = root.0.join("profile");
+        std::fs::create_dir_all(&profile).expect("create profile");
+        let lockfile = profile.join("lockfile");
+
+        // 没有 Chrome 用着登录档：被结束的 Chrome 留下的空锁文件删掉。
+        std::fs::write(&lockfile, b"").expect("create lockfile");
+        release_profile_lock(&profile, Duration::ZERO, || Ok(Vec::new())).expect("release");
+        assert!(!lockfile.exists());
+
+        // 还有进程用着登录档：锁文件留着。
+        std::fs::write(&lockfile, b"").expect("create lockfile");
+        release_profile_lock(&profile, Duration::ZERO, || Ok(vec![7])).expect("release");
+        assert!(lockfile.exists());
+
+        // 查不到进程清单：不动锁文件。
+        release_profile_lock(&profile, Duration::ZERO, || Err("PowerShell 起不来".to_string()))
+            .expect("release");
+        assert!(lockfile.exists());
+
+        // 锁文件已经不在：什么都不做，也不去查进程。
+        std::fs::remove_file(&lockfile).expect("remove lockfile");
+        release_profile_lock(&profile, Duration::from_secs(5), || {
+            panic!("锁文件不在时不该查进程")
+        })
+        .expect("release");
+        assert!(!lockfile.exists());
+    }
+
+    /// 读客户端发来的一帧（带掩码）。客户端断开时返回空。
+    fn read_client_json(stream: &mut TcpStream) -> Option<Value> {
+        let mut header = [0u8; 2];
+        stream.read_exact(&mut header).ok()?;
+        assert_eq!(header[1] & 0x80, 0x80, "client frames are masked");
+        let mut length = u64::from(header[1] & 0x7F);
+        if length == 126 {
+            let mut extended = [0u8; 2];
+            stream.read_exact(&mut extended).ok()?;
+            length = u64::from(u16::from_be_bytes(extended));
+        } else if length == 127 {
+            let mut extended = [0u8; 8];
+            stream.read_exact(&mut extended).ok()?;
+            length = u64::from(u64::from_be_bytes(extended));
+        }
+        let mut mask = [0u8; 4];
+        stream.read_exact(&mut mask).ok()?;
+        let mut payload = vec![0u8; length as usize];
+        stream.read_exact(&mut payload).ok()?;
+        for (index, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[index % 4];
+        }
+        serde_json::from_slice(&payload).ok()
+    }
+
+    /// 服务端发一帧文本。
+    fn write_server_json(stream: &mut TcpStream, value: &Value) {
+        stream
+            .write_all(&frame(0x1, true, value.to_string().as_bytes()))
+            .expect("write server frame");
+    }
+
+    fn is_method(request: &Value, method: &str) -> bool {
+        request.get("method").and_then(Value::as_str) == Some(method)
+    }
+
+    #[test]
+    fn landing_page_waits_for_the_real_page_and_retries() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in_server = Arc::clone(&seen);
+        let port = spawn_server(move |mut stream| {
+            accept_websocket(&mut stream);
+            let mut navigates = 0;
+            let mut evaluations = 0;
+            while let Some(request) = read_client_json(&mut stream) {
+                seen_in_server.lock().unwrap().push(request.clone());
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                if is_method(&request, "Page.navigate") {
+                    navigates += 1;
+                    evaluations = 0;
+                    // 第一次导航被对端断开，后面的成功。
+                    let result = if navigates == 1 {
+                        json!({ "errorText": "net::ERR_CONNECTION_CLOSED" })
+                    } else {
+                        json!({ "frameId": "f1" })
+                    };
+                    write_server_json(&mut stream, &json!({ "id": id, "result": result }));
+                } else if is_method(&request, "Runtime.evaluate") {
+                    evaluations += 1;
+                    // 第二次导航刚发出时标签页还是 about:blank，它的 readyState 本来就是 complete；
+                    // 随后落到了浏览器的错误页上。第三次先是加载中，然后才是加载完的落地页。
+                    let value = match (navigates, evaluations) {
+                        (2, 1) => "complete about://",
+                        (2, _) => "complete chrome-error://",
+                        (3, 1) => "loading https://chatgpt.com",
+                        _ => "complete https://chatgpt.com",
+                    };
+                    write_server_json(
+                        &mut stream,
+                        &json!({ "id": id, "result": { "result": { "type": "string", "value": value } } }),
+                    );
+                }
+            }
+        });
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        crate::websocket_handshake_at(&mut stream, port, "/devtools/page/abc").expect("handshake");
+        open_landing_page(&mut stream, Duration::ZERO).expect("third attempt lands");
+
+        let requests = seen.lock().unwrap().clone();
+        let navigates = requests.iter().filter(|request| is_method(request, "Page.navigate")).count();
+        let evaluations = requests.iter().filter(|request| is_method(request, "Runtime.evaluate")).count();
+        assert_eq!(navigates, 3, "about:blank 的 complete 和错误页都不算加载完");
+        assert_eq!(evaluations, 4);
+    }
+
+    #[test]
+    fn landing_page_gives_up_after_three_attempts() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in_server = Arc::clone(&seen);
+        let port = spawn_server(move |mut stream| {
+            accept_websocket(&mut stream);
+            while let Some(request) = read_client_json(&mut stream) {
+                seen_in_server.lock().unwrap().push(request.clone());
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                write_server_json(
+                    &mut stream,
+                    &json!({ "id": id, "result": { "errorText": "net::ERR_CONNECTION_RESET" } }),
+                );
+            }
+        });
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        crate::websocket_handshake_at(&mut stream, port, "/devtools/page/abc").expect("handshake");
+        assert_eq!(open_landing_page(&mut stream, Duration::ZERO), Err(ChatgptAccessError::Network));
+
+        let requests = seen.lock().unwrap().clone();
+        let navigates = requests.iter().filter(|request| is_method(request, "Page.navigate")).count();
+        assert_eq!(navigates, 3);
+    }
+
+    #[test]
+    fn evaluate_retries_when_page_reports_network_error() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in_server = Arc::clone(&seen);
+        let port = spawn_server(move |mut stream| {
+            accept_websocket(&mut stream);
+            let mut evaluations = 0;
+            while let Some(request) = read_client_json(&mut stream) {
+                seen_in_server.lock().unwrap().push(request.clone());
+                if !is_method(&request, "Runtime.evaluate") {
+                    continue;
+                }
+                evaluations += 1;
+                let id = request.get("id").cloned().unwrap_or(Value::Null);
+                // 页面里的请求前两次没发出去，第三次成功。
+                let value = if evaluations <= 2 {
+                    json!({ "status": 0, "hasToken": false })
+                } else {
+                    json!({ "status": 200, "hasToken": true })
+                };
+                write_server_json(&mut stream, &json!({ "id": id, "result": { "result": { "type": "object", "value": value } } }));
+            }
+        });
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        crate::websocket_handshake_at(&mut stream, port, "/devtools/page/abc").expect("handshake");
+        let value = evaluate_with_retry(&mut stream, "probe", Duration::ZERO, |outcome| {
+            outcome.get("status").and_then(Value::as_i64) == Some(0)
+        })
+        .expect("third attempt returns");
+
+        assert_eq!(value.get("hasToken"), Some(&Value::Bool(true)));
+        let requests = seen.lock().unwrap().clone();
+        let evaluations = requests.iter().filter(|request| is_method(request, "Runtime.evaluate")).count();
+        assert_eq!(evaluations, 3);
     }
 
     #[test]

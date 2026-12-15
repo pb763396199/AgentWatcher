@@ -75,6 +75,11 @@ const aliasToFlow = new Map([
   ['agy', 'antigravity-session'],
   ['antigravity会话', 'antigravity-session'],
   ['antigravity卡片', 'antigravity-session'],
+  ['chatgpt-session', 'chatgpt-session'],
+  ['chatgpt-card', 'chatgpt-session'],
+  ['chatgpt', 'chatgpt-session'],
+  ['chatgpt会话', 'chatgpt-session'],
+  ['chatgpt卡片', 'chatgpt-session'],
   ['settings-performance', 'settings-performance'],
   ['settings-perf', 'settings-performance'],
   ['设置性能', 'settings-performance'],
@@ -104,6 +109,7 @@ const flowDisplay = {
   'zcode-handoff-context': 'ZCode 接续上下文流程',
   'workbuddy-session': 'WorkBuddy 会话卡片流程',
   'antigravity-session': 'Antigravity 会话卡片流程',
+  'chatgpt-session': 'ChatGPT 云端对话卡片流程',
   'settings-performance': '设置切换性能流程',
   'session-package': '会话打包跨电脑交接流程',
   filtering: '主面板筛选流程',
@@ -218,6 +224,8 @@ try {
       await runStep('点击真实 WorkBuddy 会话卡片（深链跳转）', () => runWorkBuddySessionFlow());
     } else if (flow === 'antigravity-session') {
       await runStep('点击真实 Antigravity 会话卡片（明确提示不支持跳转）', () => runAntigravitySessionFlow());
+    } else if (flow === 'chatgpt-session') {
+      await runStep('ChatGPT 云端对话：卡片、登录提醒和完整记录', () => runChatGptSessionFlow());
     } else if (flow === 'zcode-handoff-context') {
       await runStep('验证 ZCode 接续 Prompt 可读取来源文件', () => runZcodeHandoffContextFlow());
     } else if (flow === 'opencode-handoff-context') {
@@ -308,7 +316,7 @@ function normalizeFlows(rawFlows) {
   const flows = rawFlows.map(flow => {
     const normalized = aliasToFlow.get(String(flow).trim().toLowerCase());
     if (!normalized) {
-      throw new Error(`未知流程：${flow}。可用流程：冒烟、任务面板、性能面板、接续面板、opencode-session、opencode-handoff-context、settings-performance、session-package、filtering。`);
+      throw new Error(`未知流程：${flow}。可用流程：冒烟、任务面板、性能面板、接续面板、opencode-session、opencode-handoff-context、chatgpt-session、settings-performance、session-package、filtering。`);
     }
     return normalized;
   });
@@ -1290,6 +1298,187 @@ async function runAntigravitySessionFlow() {
     徽标: badge,
     Toast: toastText,
     截图: screenshot,
+  };
+}
+
+// 进程退出了，Node 这边的子进程对象才有退出码。
+function processHasExited(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+// 真实 ChatGPT 云端对话卡片流程。
+// 会读用户自己的登录档：先确认默认登录档是「已登录」，不是就停，不去关别人的 Chrome 窗口。
+// 「没登录」这一档换一个全新的临时登录档；「被占」这一档自己开一个 Chrome 窗口，
+// 再用产品的「帮我关掉」关掉它。
+async function runChatGptSessionFlow() {
+  const page = await getMainPage();
+  await assertTauriPage(page, '主窗口');
+
+  const banner = page.locator('#chatgptBanner');
+  const settingsPanel = page.locator('#settingsPanel');
+  const openSettings = async () => {
+    if (await settingsPanel.getAttribute('hidden') !== null) {
+      await page.locator('#settingsToggle').click();
+      await page.waitForTimeout(300);
+    }
+  };
+  const closeSettings = async () => {
+    if (await settingsPanel.getAttribute('hidden') === null) {
+      await page.locator('#settingsToggle').click();
+      await page.waitForTimeout(300);
+    }
+  };
+  const settingValue = async selector => {
+    await openSettings();
+    const value = await page.locator(selector).inputValue();
+    await closeSettings();
+    return value.trim();
+  };
+  const waitBannerState = async (expected, waitMs) => {
+    await page.waitForFunction(
+      want => document.querySelector('#chatgptBanner')?.dataset.state === want,
+      expected,
+      { timeout: waitMs },
+    );
+    return banner.getAttribute('data-state');
+  };
+  const bannerText = async () => (await page.locator('#chatgptBannerText').textContent().catch(() => '')).trim();
+  const actionLabel = async action => (await banner.locator(`[data-chatgpt-action="${action}"]`).textContent().catch(() => '')).trim();
+  // 开关关一下再开：产品在开关「从关变开」时查一次登录，流程靠它触发检查。
+  const triggerCheck = async () => {
+    await openSettings();
+    await page.locator('#includeChatgpt').uncheck();
+    await page.waitForTimeout(400);
+    await page.locator('#includeChatgpt').check();
+    await closeSettings();
+  };
+  const setProfileDir = async value => {
+    await openSettings();
+    await page.locator('#chatgptProfileDir').evaluate((element, next) => {
+      element.value = next;
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    }, value);
+    await closeSettings();
+  };
+  const states = [];
+
+  // 1. 打开开关。
+  await openSettings();
+  if (!(await page.locator('#includeChatgpt').isChecked())) {
+    await page.locator('#includeChatgpt').check();
+  }
+  await closeSettings();
+
+  // 2. 卡片和徽标。
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.lane .session-card'))
+    .some(card => card.dataset.provider === 'chatgpt'), null, { timeout: 60000 });
+  const card = page.locator('.lane .session-card[data-provider="chatgpt"]').first();
+  const badge = (await card.locator('.provider').first().textContent().catch(() => '')).trim();
+  if (badge !== 'CG') {
+    throw new Error(`ChatGPT 卡片徽标异常：${badge}`);
+  }
+
+  // 3. 登录状态不是「已登录」就停：流程不去关别人的窗口。
+  await page.waitForFunction(() => {
+    const state = document.querySelector('#chatgptBanner')?.dataset.state || '';
+    return state && state !== 'unknown';
+  }, null, { timeout: 120000 });
+  const firstState = await banner.getAttribute('data-state');
+  states.push(firstState);
+  if (firstState === 'profile_busy') {
+    throw new Error(`登录档被占，先关掉那个 Chrome 窗口再跑。横幅文字：${await bannerText()}`);
+  }
+  if (firstState !== 'ok') {
+    throw new Error(`登录状态是「${firstState}」，流程停在检查这一步。横幅文字：${await bannerText()}`);
+  }
+
+  // 4. 没登录：换一个全新的临时登录档。
+  const originalProfileDir = await settingValue('#chatgptProfileDir');
+  const freshProfile = path.join(repoRoot, '.tmp', 'chatgpt-fresh-profile');
+  fs.rmSync(freshProfile, { recursive: true, force: true });
+  await setProfileDir(freshProfile);
+  await waitBannerState('not_logged_in', 120000);
+  states.push('not_logged_in');
+  if (!(await banner.isVisible())) {
+    throw new Error('「没登录」时横幅不可见');
+  }
+  const notLoggedInText = await bannerText();
+  if (!notLoggedInText.includes('要先登录')) {
+    throw new Error(`「没登录」的横幅文字不对：${notLoggedInText}`);
+  }
+  const loginLabel = await actionLabel('login');
+  if (!(await banner.locator('[data-chatgpt-action="login"]').isVisible()) || loginLabel !== '打开登录窗口') {
+    throw new Error(`「没登录」时没有「打开登录窗口」按钮：${loginLabel}`);
+  }
+  const notLoggedInScreenshot = await saveScreenshot(page, 'chatgpt-banner-not-logged-in.png');
+  await setProfileDir(originalProfileDir);
+  await waitBannerState('ok', 120000);
+  states.push('ok');
+  fs.rmSync(freshProfile, { recursive: true, force: true });
+
+  // 5. 被占：流程自己开一个 Chrome 窗口占住登录档。
+  const chromePath = (await settingValue('#chatgptChromePath')) || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  const profileDir = (await settingValue('#chatgptProfileDir')) || path.join(os.homedir(), '.oracle', 'browser-profile');
+  if (!fs.existsSync(chromePath)) {
+    throw new Error(`找不到 Chrome，「被占」这一档走不到：${chromePath}`);
+  }
+  const lockfile = path.join(profileDir, 'lockfile');
+  if (fs.existsSync(lockfile)) {
+    throw new Error('登录档被占，先关掉那个 Chrome 窗口再跑。流程还没有自己开窗口。');
+  }
+  const busyChrome = spawn(chromePath, [`--user-data-dir=${profileDir}`, 'about:blank'], { stdio: 'ignore' });
+  startedProcesses.push(busyChrome);
+  const lockDeadline = Date.now() + 20000;
+  while (!fs.existsSync(lockfile) && Date.now() < lockDeadline) {
+    await delay(200);
+  }
+  if (!fs.existsSync(lockfile)) {
+    throw new Error('等不到流程开的 Chrome 占住登录档');
+  }
+  await triggerCheck();
+  await waitBannerState('profile_busy', 120000);
+  states.push('profile_busy');
+  const busyText = await bannerText();
+  if (!busyText.includes('先把它关掉')) {
+    throw new Error(`「被占」的横幅文字不对：${busyText}`);
+  }
+  const closeLabel = await actionLabel('close');
+  if (!(await banner.locator('[data-chatgpt-action="close"]').isVisible()) || closeLabel !== '帮我关掉') {
+    throw new Error(`「被占」时没有「帮我关掉」按钮：${closeLabel}`);
+  }
+  const busyScreenshot = await saveScreenshot(page, 'chatgpt-banner-busy.png');
+
+  // 第一下只换文字，不关窗口。
+  await banner.locator('[data-chatgpt-action="close"]').click();
+  await page.waitForFunction(() => {
+    const button = document.querySelector('#chatgptBanner [data-chatgpt-action="close"]');
+    return button && button.textContent.trim() === '确认关闭';
+  }, null, { timeout: 5000 });
+  if (processHasExited(busyChrome)) {
+    throw new Error('「帮我关掉」第一下点击就把 Chrome 关掉了，应该先让用户确认');
+  }
+
+  // 第二下才关，关完回到「已登录」。
+  await banner.locator('[data-chatgpt-action="close"]').click();
+  await waitBannerState('ok', 120000);
+  states.push('ok');
+  const closedScreenshot = await saveScreenshot(page, 'chatgpt-banner-closed.png');
+  const exitDeadline = Date.now() + 20000;
+  while (!processHasExited(busyChrome) && Date.now() < exitDeadline) {
+    await delay(200);
+  }
+  if (!processHasExited(busyChrome)) {
+    throw new Error('产品说关掉了，流程开的 Chrome 还在');
+  }
+  if (fs.existsSync(lockfile)) {
+    throw new Error('Chrome 被结束后登录档里留着锁文件，下次会被误判成「被占」');
+  }
+
+  return {
+    徽标: badge,
+    走到的状态: states,
+    没登录: { 横幅文字: notLoggedInText, 登录按钮: loginLabel, 截图: notLoggedInScreenshot },
+    被占: { 横幅文字: busyText, 关闭按钮: closeLabel, 截图: busyScreenshot, 关闭后截图: closedScreenshot },
   };
 }
 
