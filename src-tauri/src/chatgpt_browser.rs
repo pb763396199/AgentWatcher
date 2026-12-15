@@ -200,7 +200,11 @@ pub fn read_chatgpt_conversation(
 
 /// 用同一个登录档开一个普通的 Chrome 窗口打开给定网址。窗口不挂在 AgentWatcher 的
 /// 作业对象上，AgentWatcher 退出后窗口留着。
+/// 开一个普通的 Chrome 窗口打开给定网址。
+/// 后台正在读的时候要等它读完：那个无窗口的 Chrome 占着同一个登录档，
+/// 这时启动的 Chrome 会把网址交给它，窗口看不见，读完就跟着关了。
 pub fn open_chatgpt_url(paths: &ChatgptBrowserPaths, url: &str) -> Result<(), String> {
+    let _guard = BROWSER_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut command = detached_chrome_command(&paths.chrome_path, &paths.profile_dir);
     command.arg(url);
     command
@@ -1549,6 +1553,31 @@ mod tests {
         })
         .expect("release");
         assert!(!lockfile.exists());
+    }
+
+    #[test]
+    fn opening_a_url_waits_for_the_background_chrome() {
+        // 后台正读着（锁被占）时开窗口要等它结束：不然网址会被交给那个看不见的窗口。
+        let paths = ChatgptBrowserPaths {
+            profile_dir: std::env::temp_dir().join("agentwatcher-chatgpt-open-test-profile"),
+            chrome_path: std::env::temp_dir().join("agentwatcher-no-such-chrome.exe"),
+        };
+        let held = BROWSER_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let outcome = open_chatgpt_url(&paths, "https://chatgpt.com/");
+            let _ = sender.send(());
+            outcome
+        });
+        // 锁还占着，开窗口不该已经做完。
+        assert!(
+            receiver.recv_timeout(Duration::from_millis(400)).is_err(),
+            "后台还在读，开窗口不该抢在前面"
+        );
+        drop(held);
+        receiver.recv_timeout(Duration::from_secs(10)).expect("lock released");
+        // Chrome 的位置不存在：等到锁以后照常报启动失败，没有副作用。
+        assert!(worker.join().unwrap().is_err());
     }
 
     /// 读客户端发来的一帧（带掩码）。客户端断开时返回空。
