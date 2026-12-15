@@ -408,6 +408,7 @@ fn network<T>(_: T) -> ChatgptAccessError {
 // ---------- 内部：调试协议 ----------
 
 /// 向 Chrome 调试端口发一个普通 HTTP 请求，返回正文。只连本机回环地址。
+/// Chrome 回完响应后不断开连接，所以正文读到 `Content-Length` 为止，不等连接关闭。
 fn devtools_http(port: u16, method: &str, path: &str) -> Result<String, String> {
     let mut stream = TcpStream::connect_timeout(
         &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
@@ -423,31 +424,50 @@ fn devtools_http(port: u16, method: &str, path: &str) -> Result<String, String> 
     stream
         .write_all(request.as_bytes())
         .map_err(|error| format!("调试请求发不出去：{error}"))?;
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|error| format!("调试响应读不完：{error}"))?;
-    let (status, body) = parse_http_response(&raw)?;
+    let head = read_http_head(&mut stream)?;
+    let status = http_status(&head)?;
+    let body = read_http_body(&mut stream, &head, status)?;
     if !(200..300).contains(&status) {
         return Err(format!("调试端口对 {method} {path} 回了 {status}"));
     }
     Ok(body)
 }
 
-/// 解析一个 HTTP 响应：状态码和正文。正文支持 `Content-Length`、分块传输和读到连接关闭。
-fn parse_http_response(raw: &[u8]) -> Result<(u16, String), String> {
-    let (head, body) = split_once_bytes(raw, b"\r\n\r\n")
-        .or_else(|| split_once_bytes(raw, b"\n\n"))
-        .ok_or_else(|| "响应里没有头部".to_string())?;
-    let head = String::from_utf8_lossy(head);
-    let status = head
-        .lines()
+/// 读响应头，读到空行为止，上限 8 KB。
+fn read_http_head(stream: &mut TcpStream) -> Result<String, String> {
+    let mut raw = Vec::new();
+    let mut byte = [0u8; 1];
+    let mut complete = false;
+    while raw.len() < 8192 {
+        stream
+            .read_exact(&mut byte)
+            .map_err(|error| format!("调试响应头读不完：{error}"))?;
+        raw.push(byte[0]);
+        if raw.ends_with(b"\r\n\r\n") || raw.ends_with(b"\n\n") {
+            complete = true;
+            break;
+        }
+    }
+    if !complete {
+        return Err("响应头不完整".to_string());
+    }
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// 取状态行里的状态码。
+fn http_status(head: &str) -> Result<u16, String> {
+    head.lines()
         .next()
         .and_then(|status_line| status_line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| "响应里没有状态码".to_string())?;
+        .ok_or_else(|| "响应里没有状态码".to_string())
+}
+
+/// 按响应头把正文读完：有 `Content-Length` 就读这么多；分块传输读到结束块；
+/// 没有正文的应答（204 这类）读完头部就算完；其余等到连接关闭。
+fn read_http_body(stream: &mut TcpStream, head: &str, status: u16) -> Result<String, String> {
     let mut chunked = false;
-    let mut content_length: Option<usize> = None;
+    let mut content_length: Option<u64> = None;
     for line in head.lines().skip(1) {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -459,43 +479,69 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, String), String> {
             _ => {}
         }
     }
-    let body = if chunked {
-        decode_chunked(body)?
+    let mut raw = Vec::new();
+    if chunked {
+        read_chunked_body(stream, &mut raw)?;
     } else if let Some(length) = content_length {
-        body.get(..length).unwrap_or(body).to_vec()
-    } else {
-        body.to_vec()
-    };
-    Ok((status, String::from_utf8_lossy(&body).into_owned()))
-}
-
-fn split_once_bytes<'a>(haystack: &'a [u8], needle: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
-    let position = haystack
-        .windows(needle.len())
-        .position(|window| window == needle)?;
-    Some((
-        &haystack[..position],
-        &haystack[position + needle.len()..],
-    ))
-}
-
-/// 解分块传输的正文：一块长度行（十六进制）、一块数据，长度为 0 结束。
-fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, String> {
-    let mut decoded = Vec::new();
-    loop {
-        let (length_line, rest) = split_once_bytes(body, b"\r\n").ok_or_else(|| "分块正文的长度行不完整".to_string())?;
-        let length_text = String::from_utf8_lossy(length_line);
-        let length_text = length_text.split(';').next().unwrap_or("").trim();
-        let length = usize::from_str_radix(length_text, 16)
-            .map_err(|error| format!("分块长度不是十六进制：{error}"))?;
-        body = &rest[length.min(rest.len())..];
-        body = body.strip_prefix(b"\r\n").unwrap_or(body);
-        if length == 0 {
-            return Ok(decoded);
+        if length > MAX_MESSAGE_BYTES as u64 {
+            return Err("调试响应超过 64 MB".to_string());
         }
-        let chunk = rest.get(..length).ok_or_else(|| "分块正文不完整".to_string())?;
-        decoded.extend_from_slice(chunk);
+        raw.resize(length as usize, 0);
+        stream
+            .read_exact(&mut raw)
+            .map_err(|error| format!("调试响应正文读不完：{error}"))?;
+    } else if status < 200 || status == 204 || status == 304 {
+        // 这些应答没有正文。
+    } else {
+        stream
+            .read_to_end(&mut raw)
+            .map_err(|error| format!("调试响应读不完：{error}"))?;
     }
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// 读分块传输的正文，追加到 `out`：长度行、数据、空行，长度为 0 的块表示结束。上限 64 MB。
+fn read_chunked_body(stream: &mut TcpStream, out: &mut Vec<u8>) -> Result<(), String> {
+    loop {
+        let size_line = read_line(stream)?;
+        let size_text = size_line.split(';').next().unwrap_or("").trim();
+        let length = usize::from_str_radix(size_text, 16)
+            .map_err(|error| format!("分块长度不是十六进制：{error}"))?;
+        if out.len() + length > MAX_MESSAGE_BYTES {
+            return Err("调试响应超过 64 MB".to_string());
+        }
+        let start = out.len();
+        out.resize(start + length, 0);
+        stream
+            .read_exact(&mut out[start..])
+            .map_err(|error| format!("分块正文读不完：{error}"))?;
+        let mut line_end = [0u8; 2];
+        stream
+            .read_exact(&mut line_end)
+            .map_err(|error| format!("分块正文后面的空行读不完：{error}"))?;
+        if &line_end != b"\r\n" {
+            return Err("分块正文后面没有空行".to_string());
+        }
+        if length == 0 {
+            return Ok(());
+        }
+    }
+}
+
+/// 读一行，去掉末尾的换行，上限 256 字节。
+fn read_line(stream: &mut TcpStream) -> Result<String, String> {
+    let mut raw = Vec::new();
+    let mut byte = [0u8; 1];
+    while raw.len() < 256 {
+        stream
+            .read_exact(&mut byte)
+            .map_err(|error| format!("读行读不完：{error}"))?;
+        if byte[0] == b'\n' {
+            break;
+        }
+        raw.push(byte[0]);
+    }
+    Ok(String::from_utf8_lossy(raw.strip_suffix(b"\r").unwrap_or(&raw)).into_owned())
 }
 
 /// 连到 `ws://127.0.0.1:<端口>/<路径>`，完成握手。只接受本机回环地址。
@@ -1004,6 +1050,42 @@ mod tests {
                 .expect("write 404");
         });
         assert!(devtools_http(missing_port, "PUT", "/json/new?about:blank").is_err());
+    }
+
+    #[test]
+    fn devtools_http_reads_body_while_connection_stays_open() {
+        // Chrome 的调试端口回完响应后不断开连接，正文只能靠 Content-Length 判断读完没有。
+        let port = spawn_server(|mut stream| {
+            read_request_head(&mut stream);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 5\r\n\r\nhello")
+                .expect("write response");
+            stream.flush().expect("flush response");
+            std::thread::sleep(Duration::from_secs(6));
+        });
+
+        let started = Instant::now();
+        let body = devtools_http(port, "GET", "/json/version").expect("body arrives before the connection closes");
+        assert_eq!(body, "hello");
+        assert!(started.elapsed() < Duration::from_secs(3), "waited for the connection to close");
+    }
+
+    #[test]
+    fn devtools_http_reads_empty_body_without_content_length() {
+        // 204 没有正文也不带长度，响应头读完就算完。
+        let port = spawn_server(|mut stream| {
+            read_request_head(&mut stream);
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .expect("write 204");
+            stream.flush().expect("flush response");
+            std::thread::sleep(Duration::from_secs(6));
+        });
+
+        let started = Instant::now();
+        let body = devtools_http(port, "PUT", "/json/close/target").expect("empty body arrives");
+        assert_eq!(body, "");
+        assert!(started.elapsed() < Duration::from_secs(3), "waited for the connection to close");
     }
 
     #[test]
