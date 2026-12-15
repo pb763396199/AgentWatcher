@@ -3444,6 +3444,211 @@
       display: flex;
     }
 
+    /* 完整记录窗口：带系统边框的独立窗口，正文只经事件送进来，占满窗口可滚动。 */
+    html.is-record-window-pending .watcher-window,
+    html.is-record-window-pending .compact-rail,
+    html.is-record-window-pending .waiting-alert-layer,
+    body.is-record-window .watcher-window,
+    body.is-record-window .compact-rail,
+    body.is-record-window .waiting-alert-layer,
+    body.is-record-window .session-preview,
+    body.is-record-window .handoff-layer,
+    body.is-record-window .todo-window,
+    body.is-record-window .analytics-panel,
+    body.is-record-window .perf-panel {
+      display: none !important;
+    }
+
+    body.is-record-window .desktop {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      padding: 0;
+      background: var(--surface);
+    }
+
+    .chatgpt-record {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+      color: var(--text);
+      font-family: var(--font);
+    }
+
+    .chatgpt-record-head {
+      display: flex;
+      flex: none;
+      gap: 12px 16px;
+      align-items: flex-start;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+
+    .chatgpt-record-heading {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .chatgpt-record-title {
+      margin: 0;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .chatgpt-record-conversation {
+      margin: 4px 0 0;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+
+    .chatgpt-record-count,
+    .chatgpt-record-left-out {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .chatgpt-record-actions {
+      display: flex;
+      flex: none;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: flex-end;
+    }
+
+    .chatgpt-record-btn {
+      height: 26px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-3);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .chatgpt-record-btn:hover,
+    .chatgpt-record-btn:focus-visible {
+      border-color: var(--focus);
+    }
+
+    .chatgpt-record-btn:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    .chatgpt-record-notice {
+      display: flex;
+      flex: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      margin: 10px 16px 0;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-2);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .chatgpt-record-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      padding: 12px 16px 24px;
+      scrollbar-width: thin;
+    }
+
+    .record-block {
+      margin: 0 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--card);
+    }
+
+    .record-block-label {
+      padding: 5px 10px;
+      border-bottom: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .record-block-text {
+      padding: 8px 10px;
+      font-size: 13px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    details.record-block > summary {
+      padding: 6px 10px;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    details.record-block[open] > summary {
+      border-bottom: 1px solid var(--border);
+    }
+
+    .record-plan {
+      margin: 8px 10px 0;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-2);
+    }
+
+    .record-plan > summary {
+      padding: 5px 10px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .record-plan > ol {
+      margin: 0;
+      padding: 4px 10px 8px 28px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .record-sources-label {
+      padding: 8px 10px 0;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .record-sources {
+      margin: 0;
+      padding: 2px 10px 10px 28px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .record-code {
+      margin: 0;
+      padding: 8px 10px;
+      font: 12px/1.5 Consolas, "Cascadia Mono", monospace;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
     .mode-switch-icon {
       display: grid;
       width: 16px;
@@ -6536,6 +6741,25 @@
       <button class="perf-resize-handle se" type="button" data-perf-resize="se" data-i18n-aria="perfResizeBottomRight"></button>
     </section>
 
+    <section class="chatgpt-record" id="chatgptRecord" data-i18n-aria="chatgptRecordTitle" data-state="loading" hidden>
+      <header class="chatgpt-record-head">
+        <div class="chatgpt-record-heading">
+          <h1 class="chatgpt-record-title" data-i18n="chatgptRecordTitle">Full record</h1>
+          <p class="chatgpt-record-conversation" id="chatgptRecordConversation"></p>
+          <p class="chatgpt-record-count" id="chatGptRecordCount"></p>
+          <p class="chatgpt-record-left-out" id="chatGptRecordLeftOut" hidden></p>
+        </div>
+        <div class="chatgpt-record-actions">
+          <button class="chatgpt-record-btn" id="chatGptRecordOpen" type="button" data-i18n="chatgptRecordOpen">Open in ChatGPT</button>
+          <button class="chatgpt-record-btn" id="chatGptRecordExport" type="button" data-i18n="chatgptRecordExport">Export Markdown</button>
+          <button class="chatgpt-record-btn" id="chatGptRecordReload" type="button" data-i18n="chatgptRecordReload">Read again</button>
+          <button class="chatgpt-record-btn" id="chatGptRecordClose" type="button" data-i18n="close">Close</button>
+        </div>
+      </header>
+      <div class="chatgpt-record-notice" id="chatGptRecordNotice" hidden></div>
+      <div class="chatgpt-record-body" id="chatGptRecordBody"></div>
+    </section>
+
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   </main>
@@ -6760,6 +6984,16 @@
     const handoffAnalyze = document.getElementById('handoffAnalyze');
     const handoffPackageSession = document.getElementById('handoffPackageSession');
     const handoffViewRecord = document.getElementById('handoffViewRecord');
+    const chatgptRecord = document.getElementById('chatgptRecord');
+    const chatGptRecordConversation = document.getElementById('chatgptRecordConversation');
+    const chatGptRecordCount = document.getElementById('chatGptRecordCount');
+    const chatGptRecordLeftOut = document.getElementById('chatGptRecordLeftOut');
+    const chatGptRecordOpen = document.getElementById('chatGptRecordOpen');
+    const chatGptRecordExport = document.getElementById('chatGptRecordExport');
+    const chatGptRecordReload = document.getElementById('chatGptRecordReload');
+    const chatGptRecordClose = document.getElementById('chatGptRecordClose');
+    const chatGptRecordNotice = document.getElementById('chatGptRecordNotice');
+    const chatGptRecordBody = document.getElementById('chatGptRecordBody');
     const handoffLayer = document.getElementById('handoffLayer');
     const handoffPanel = document.getElementById('handoffPanel');
     const handoffTitlebar = document.getElementById('handoffTitlebar');
@@ -6915,7 +7149,8 @@
       preview: false,
       handoff: false,
       todo: false,
-      performance: false
+      performance: false,
+      record: false
     };
     let refreshInFlight = false;
     let refreshQueued = false;
@@ -7203,6 +7438,7 @@
         chatgptReportPlan: 'Research plan',
         chatgptReportSources: '{count} sources',
         chatgptPreviewHint: 'Open to read the full record',
+        chatgptPreviewReportHead: 'Start of the latest report',
         agentTaskTitle: 'AgentTask',
         watcherWindowLabel: 'AgentWatcher Windows app window',
         agentTaskFaceLabel: 'AgentTask workspace todo',
@@ -7430,6 +7666,7 @@
         chatgptReportPlan: '研究计划',
         chatgptReportSources: '来源 {count} 条',
         chatgptPreviewHint: '点开读取完整记录',
+        chatgptPreviewReportHead: '最后一份报告的开头',
         agentTaskTitle: 'AgentTask',
         watcherWindowLabel: 'AgentWatcher 主窗口',
         agentTaskFaceLabel: 'AgentTask 工作区待办',
@@ -12082,7 +12319,7 @@
 
     function emitRuntimeSettings(targetLabel) {
       const payload = runtimeSettingsPayload();
-      const targets = targetLabel ? [targetLabel] : ['session-preview', 'handoff-panel', 'todo-panel', 'performance-panel', 'analytics-panel'];
+      const targets = targetLabel ? [targetLabel] : ['session-preview', 'handoff-panel', 'todo-panel', 'performance-panel', 'analytics-panel', 'chatgpt-record'];
       targets.forEach(label => tauriEmitTo?.(label, 'agentwatcher-settings-data', payload).catch(() => {}));
       return payload;
     }
@@ -12109,7 +12346,8 @@
         preview: runtimeSettingsFollowupFlags.preview || !!flags.preview,
         handoff: runtimeSettingsFollowupFlags.handoff || !!flags.handoff,
         todo: runtimeSettingsFollowupFlags.todo || !!flags.todo,
-        performance: runtimeSettingsFollowupFlags.performance || !!flags.performance
+        performance: runtimeSettingsFollowupFlags.performance || !!flags.performance,
+        record: runtimeSettingsFollowupFlags.record || !!flags.record
       };
       if (runtimeSettingsFollowupFrame) return;
       runtimeSettingsFollowupFrame = window.setTimeout(() => {
@@ -12119,12 +12357,15 @@
           preview: false,
           handoff: false,
           todo: false,
-          performance: false
+          performance: false,
+          record: false
         };
         if (pending.preview && isPreviewWindow && latestSessionPreviewData) updatePreviewWindowContent(latestSessionPreviewData);
         if (pending.handoff && isHandoffWindow) updateHandoffPrompt();
         if (pending.todo && (isTodoWindow || isAgentTaskMode)) renderTodoEverywhere({ force: true });
         if (pending.performance && isPerformanceWindow) renderPerformancePanel();
+        // 完整记录窗口按新语言重画一遍，数字和按钮文字才会跟着换。
+        if (pending.record && isRecordWindow && chatGptRecordLatest) renderChatGptRecord(chatGptRecordLatest);
       }, 0);
     }
 
@@ -12157,7 +12398,8 @@
         preview: isPreviewWindow && latestSessionPreviewData,
         handoff: isHandoffWindow,
         todo: isTodoWindow || isAgentTaskMode,
-        performance: isPerformanceWindow && (previousLanguage !== settings.language || previousTheme !== settings.theme || previousLayout !== settings.layout)
+        performance: isPerformanceWindow && (previousLanguage !== settings.language || previousTheme !== settings.theme || previousLayout !== settings.layout),
+        record: isRecordWindow && !!chatGptRecordLatest
       });
       const updateSpeedChanged = previousUpdateSpeed !== normalizePerformanceUpdateSpeed(settings.performanceUpdateSpeed);
       if (settings.performanceDebug && (previousAgentScope !== !!settings.performanceAgentProcesses || updateSpeedChanged)) {
@@ -12485,18 +12727,9 @@
       chatgptBanner.title = chatGptLogin.message && chatGptLogin.message !== chatgptBannerText.textContent
         ? chatGptLogin.message
         : '';
-      const buttons = [];
-      if (state === 'not_logged_in' || state === 'expired' || state === 'other_account') {
-        buttons.push(chatGptBannerButton('chatgptActionLogin', 'login'));
-      } else if (state === 'profile_busy') {
-        buttons.push(chatGptBannerButton('chatgptActionRetryBusy', 'retry'));
-        buttons.push(chatGptBannerButton(chatGptLogin.closeArmed ? 'chatgptActionConfirmClose' : 'chatgptActionClose', 'close'));
-      } else if (state === 'chrome_missing') {
-        buttons.push(chatGptBannerButton('chatgptActionSettings', 'settings'));
-      } else if (state === 'api_changed') {
-        buttons.push(chatGptBannerButton('chatgptActionRetryShort', 'retry'));
-      }
-      chatgptBannerActions.replaceChildren(...buttons);
+      chatgptBannerActions.replaceChildren(
+        ...chatGptLoginActionsFor(state).map(([labelKey, action]) => chatGptBannerButton(labelKey, action))
+      );
       chatgptBanner.hidden = false;
     }
 
@@ -12505,6 +12738,9 @@
       chatGptLogin.state = state;
       chatGptLogin.message = String(message || '');
       renderChatGptBanner();
+      // 完整记录窗口里读不了时的按钮跟横幅保持一致。
+      syncChatGptRecordNotice();
+      if (state === 'logged_in') resumeChatGptRecordAfterLogin();
     }
 
     // 查一次登录状态。会启动一次无窗口的 Chrome，几秒钟。查的过程中又被叫到，查完再补一次。
@@ -12591,6 +12827,7 @@
       if (!chatGptLogin.closeArmed) {
         chatGptLogin.closeArmed = true;
         renderChatGptBanner();
+        syncChatGptRecordNotice();
         return;
       }
       chatGptLogin.closeArmed = false;
@@ -12599,19 +12836,25 @@
         result = await tauriInvoke('close_chatgpt_profile_browsers', { profileDir: settings.chatgptProfileDir });
       } catch (error) {
         showToast(String(error));
+        renderChatGptCloseButton();
         return;
       }
       if (!Number(result?.closed)) {
         showToast(t('chatgptCloseNone'));
+        renderChatGptCloseButton();
         return;
       }
       await checkChatGptLogin();
     }
 
-    function handleChatGptBannerClick(event) {
-      const button = event.target.closest('[data-chatgpt-action]');
-      if (!button) return;
-      const action = button.dataset.chatgptAction;
+    // 「帮我关掉」没关成时按钮文字退回去，下次要点两下。
+    function renderChatGptCloseButton() {
+      renderChatGptBanner();
+      syncChatGptRecordNotice();
+    }
+
+    // 横幅上的按钮各做什么。完整记录窗口里读不了时的按钮走同一套。
+    function runChatGptBannerAction(action) {
       if (action === 'login') {
         void openChatGptLoginWindow();
       } else if (action === 'retry') {
@@ -12621,6 +12864,413 @@
       } else if (action === 'settings' && settingsPanel.hidden) {
         settingsToggle.click();
       }
+    }
+
+    function handleChatGptBannerClick(event) {
+      const button = event.target.closest('[data-chatgpt-action]');
+      if (button) runChatGptBannerAction(button.dataset.chatgptAction);
+    }
+
+    // ---------- ChatGPT 云端对话：完整记录窗口和悬浮预览 ----------
+    // 正文从主窗口经事件送进窗口，只在内存里，不写 localStorage。
+    const CHATGPT_RECORD_WINDOW_DEFAULT_SIZE = { width: 880, height: 720 };
+    const CHATGPT_RECORD_WINDOW_MIN_WIDTH = 520;
+    const CHATGPT_RECORD_WINDOW_MIN_HEIGHT = 360;
+    // 悬浮预览只留最近读过的几条对话的摘要。
+    const CHATGPT_RECORD_CACHE_MAX = 8;
+    let nativeChatGptRecordWindow = null;
+    let chatGptRecordWindowDesiredVisible = false;
+    // 主窗口：最近一次发给窗口的数据。窗口：最近一次收到的数据。
+    let chatGptRecordLatest = null;
+    let chatGptRecordMarkdown = '';
+    let chatGptRecordReadToken = 0;
+    const chatGptRecordCache = new Map();
+
+    // 每种读不了的情况配哪几个按钮。横幅和完整记录窗口共用这张表。
+    function chatGptLoginActionsFor(state, closeArmed = chatGptLogin.closeArmed) {
+      if (state === 'not_logged_in' || state === 'expired' || state === 'other_account') {
+        return [['chatgptActionLogin', 'login']];
+      }
+      if (state === 'profile_busy') {
+        return [['chatgptActionRetryBusy', 'retry'], [closeArmed ? 'chatgptActionConfirmClose' : 'chatgptActionClose', 'close']];
+      }
+      if (state === 'chrome_missing') return [['chatgptActionSettings', 'settings']];
+      if (state === 'api_changed') return [['chatgptActionRetryShort', 'retry']];
+      return [];
+    }
+
+    // 完整记录窗口和悬浮预览都是独立窗口，要主窗口来做的事走这个事件。
+    function emitChatGptRecordAction(action, sessionId = '') {
+      tauriEmitTo?.('main', 'agentwatcher-record-action', {
+        action,
+        sessionId: String(sessionId || chatGptRecordLatest?.sessionId || '')
+      }).catch(() => {});
+    }
+
+    function rememberChatGptRecord(record) {
+      const summary = record?.summary || {};
+      const key = String(record?.sessionId || '');
+      if (!key) return;
+      chatGptRecordCache.delete(key);
+      chatGptRecordCache.set(key, {
+        lastMessage: String(summary.lastMessage || ''),
+        lastReportHead: String(summary.lastReportHead || '')
+      });
+      while (chatGptRecordCache.size > CHATGPT_RECORD_CACHE_MAX) {
+        chatGptRecordCache.delete(chatGptRecordCache.keys().next().value);
+      }
+    }
+
+    function publishChatGptRecord(payload) {
+      chatGptRecordLatest = payload;
+      tauriEmitTo?.('chatgpt-record', 'agentwatcher-record-data', payload).catch(() => {});
+    }
+
+    function syncChatGptRecordNotice() {
+      if (chatGptRecordLatest?.state !== 'error') return;
+      publishChatGptRecord({ ...chatGptRecordLatest, closeArmed: !!chatGptLogin.closeArmed });
+    }
+
+    // 登录查通过时，完整记录窗口要是停在「读不了」，接着把它读完。
+    function resumeChatGptRecordAfterLogin() {
+      if (!tauriInvoke || !chatGptRecordWindowDesiredVisible || !nativeChatGptRecordWindow) return;
+      if (chatGptRecordLatest?.state !== 'error') return;
+      void loadChatGptRecord(chatGptRecordLatest.sessionId);
+    }
+
+    // 读一条对话，发给完整记录窗口。读不了时横幅和窗口里是同一句提醒。
+    async function loadChatGptRecord(sessionId) {
+      const id = String(sessionId || '');
+      if (!tauriInvoke || !id.startsWith('chatgpt:')) return;
+      const token = ++chatGptRecordReadToken;
+      const title = String(sessionData.get(id)?.title || chatGptRecordLatest?.title || '');
+      chatGptRecordMarkdown = '';
+      publishChatGptRecord({ sessionId: id, state: 'loading', title });
+      let record = null;
+      try {
+        record = await tauriInvoke('read_chatgpt_record', {
+          id,
+          profileDir: settings.chatgptProfileDir,
+          chromePath: settings.chatgptChromePath
+        });
+      } catch (error) {
+        if (token !== chatGptRecordReadToken) return;
+        const state = String(error?.state || 'api_changed');
+        const detail = String(error?.message || (error && typeof error === 'object' ? '' : error) || '');
+        setChatGptLoginState(state, detail);
+        publishChatGptRecord({
+          sessionId: id,
+          state: 'error',
+          title,
+          textKey: chatGptBannerTextKey(state) || 'chatgptBannerApiChanged',
+          detail,
+          loginState: state,
+          closeArmed: !!chatGptLogin.closeArmed
+        });
+        return;
+      }
+      if (token !== chatGptRecordReadToken) return;
+      chatGptRecordMarkdown = String(record?.markdown || '');
+      rememberChatGptRecord(record);
+      publishChatGptRecord({
+        sessionId: id,
+        state: 'ready',
+        title: String(record?.title || title),
+        blocks: Array.isArray(record?.blocks) ? record.blocks : [],
+        messageCount: Number(record?.messageCount) || 0,
+        reportCount: Number(record?.reportCount) || 0,
+        leftOutCount: Number(record?.leftOutCount) || 0
+      });
+      // 读到了就说明登录没问题，横幅上原先的提醒可以收了。
+      if (chatGptLogin.state !== 'logged_in') setChatGptLoginState('logged_in');
+    }
+
+    async function nativeChatGptRecordWindowPosition() {
+      return nativeSidePanelWindowPosition(
+        CHATGPT_RECORD_WINDOW_DEFAULT_SIZE.width,
+        CHATGPT_RECORD_WINDOW_DEFAULT_SIZE.height,
+        { x: 112, y: 88 }
+      );
+    }
+
+    async function revealNativeChatGptRecordWindow(existing = null) {
+      if (!WebviewWindowClass || !chatGptRecordWindowDesiredVisible) return false;
+      const windowRef = await usableNativeWindow('chatgpt-record', existing || nativeChatGptRecordWindow);
+      if (!windowRef) return false;
+      nativeChatGptRecordWindow = windowRef;
+      emitRuntimeSettings('chatgpt-record');
+      if (chatGptRecordLatest) {
+        await tauriEmitTo?.('chatgpt-record', 'agentwatcher-record-data', chatGptRecordLatest).catch(() => {});
+      }
+      await windowRef.show().catch(() => {});
+      await focusNativeWindowIfAllowed(windowRef);
+      return true;
+    }
+
+    async function showNativeChatGptRecordWindow() {
+      if (!WebviewWindowClass || isRecordWindow) return false;
+      const existing = await usableNativeWindow('chatgpt-record', nativeChatGptRecordWindow);
+      if (existing) {
+        nativeChatGptRecordWindow = existing;
+        return revealNativeChatGptRecordWindow(existing);
+      }
+      const position = await nativeChatGptRecordWindowPosition().catch(() => null);
+      nativeChatGptRecordWindow = new WebviewWindowClass('chatgpt-record', {
+        url: childWindowUrl('?record=1'),
+        title: 'AgentWatcher ChatGPT',
+        x: position?.x,
+        y: position?.y,
+        width: CHATGPT_RECORD_WINDOW_DEFAULT_SIZE.width,
+        height: CHATGPT_RECORD_WINDOW_DEFAULT_SIZE.height,
+        minWidth: CHATGPT_RECORD_WINDOW_MIN_WIDTH,
+        minHeight: CHATGPT_RECORD_WINDOW_MIN_HEIGHT,
+        resizable: true,
+        decorations: true,
+        alwaysOnTop: effectiveAlwaysOnTop(),
+        focus: nativeWindowShouldFocus(true),
+        parent: tauriWindow || 'main',
+        visible: false,
+        preventOverflow: false
+      });
+      nativeChatGptRecordWindow.once('tauri://destroyed', () => {
+        nativeChatGptRecordWindow = null;
+        chatGptRecordWindowDesiredVisible = false;
+      });
+      nativeChatGptRecordWindow.once('tauri://error', () => { nativeChatGptRecordWindow = null; });
+      nativeChatGptRecordWindow.once('tauri://created', () => {
+        if (position) setNativeWindowPhysicalPosition(nativeChatGptRecordWindow, position);
+        scheduleNativeRevealFallback(() => revealNativeChatGptRecordWindow(), [700, 1600]);
+      });
+      return true;
+    }
+
+    async function openChatGptRecord(sessionId) {
+      const id = String(sessionId || '');
+      if (!id.startsWith('chatgpt:') || isChildWindow()) return false;
+      if (!tauriInvoke || !WebviewWindowClass) {
+        showToast(t('chatgptRecordReadFailed'));
+        return false;
+      }
+      closeHandoffMenu();
+      chatGptRecordWindowDesiredVisible = true;
+      publishChatGptRecord({
+        sessionId: id,
+        state: 'loading',
+        title: String(sessionData.get(id)?.title || '')
+      });
+      if (!(await showNativeChatGptRecordWindow())) {
+        chatGptRecordWindowDesiredVisible = false;
+        showToast(t('chatgptRecordReadFailed'));
+        return false;
+      }
+      await loadChatGptRecord(id);
+      return true;
+    }
+
+    async function exportChatGptRecord() {
+      if (!tauriInvoke || chatGptRecordLatest?.state !== 'ready' || !chatGptRecordMarkdown) return;
+      try {
+        const savedPath = await tauriInvoke('save_chatgpt_record_markdown', {
+          id: chatGptRecordLatest.sessionId,
+          markdown: chatGptRecordMarkdown
+        });
+        // 路径要一眼看得完，提示多留一会儿。
+        showToast(t('chatgptRecordExported').replace('{path}', String(savedPath || '')), { duration: 6000 });
+      } catch (error) {
+        showToast(String(error));
+      }
+    }
+
+    async function openChatGptInBrowser(sessionId) {
+      const session = sessionData.get(String(sessionId || ''));
+      if (!session || !tauriInvoke) return;
+      try {
+        await tauriInvoke('open_session', {
+          session,
+          chatgptProfileDir: settings.chatgptProfileDir,
+          chatgptChromePath: settings.chatgptChromePath
+        });
+        showToast(t('chatgptOpened'));
+      } catch (error) {
+        showToast(String(error));
+      }
+    }
+
+    function handleChatGptRecordAction(payload) {
+      const action = String(payload?.action || '');
+      const sessionId = String(payload?.sessionId || '');
+      if (action === 'hello') {
+        // 窗口加载好了。监听挂上之前发过去的事件它收不到，这里再发一遍。
+        void revealNativeChatGptRecordWindow();
+      } else if (action === 'open') {
+        void openChatGptRecord(sessionId);
+      } else if (action === 'reload' && sessionId) {
+        void loadChatGptRecord(sessionId);
+      } else if (action === 'export') {
+        void exportChatGptRecord();
+      } else if (action === 'open-in-chatgpt') {
+        void openChatGptInBrowser(sessionId);
+      } else if (action === 'closed') {
+        chatGptRecordWindowDesiredVisible = false;
+      } else if (action) {
+        runChatGptBannerAction(action);
+      }
+    }
+
+    // ---- 窗口这一侧 ----
+    function chatGptRecordActionButton(labelKey, action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chatgpt-banner-btn';
+      button.dataset.chatgptAction = action;
+      button.textContent = t(labelKey);
+      button.addEventListener('click', () => emitChatGptRecordAction(action));
+      return button;
+    }
+
+    function recordBlockLabel(key, block) {
+      const atMs = Number(block?.at_ms);
+      const time = Number.isFinite(atMs) && atMs > 0
+        ? ' · ' + new Date(atMs).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+        : '';
+      return t(key) + time;
+    }
+
+    // 一条消息显示成什么样子。用户和回复直接显示，其余的收在折叠块里。
+    function chatGptRecordBlock(block, index, lastReportIndex) {
+      const kind = String(block?.kind || 'other');
+      const isPlain = kind === 'user' || kind === 'assistant_final' || kind === 'blocked';
+      if (isPlain) {
+        const article = document.createElement('article');
+        article.className = 'record-block';
+        article.dataset.kind = kind;
+        appendText(article, 'div', 'record-block-label', recordBlockLabel(kind === 'user' ? 'chatgptBlockUser' : 'chatgptBlockReply', block));
+        appendText(article, 'div', 'record-block-text', kind === 'blocked' ? t('chatgptBlockBlocked') : String(block.text || ''));
+        return article;
+      }
+      const details = document.createElement('details');
+      details.className = 'record-block';
+      details.dataset.kind = kind;
+      if (kind === 'report') {
+        // 一份对话里报告多于一份时，只把最后一份默认展开。
+        details.open = index === lastReportIndex;
+        appendText(details, 'summary', '', String(block.title || '').trim() || t('chatgptBlockOther'));
+        if (Array.isArray(block.plan_steps) && block.plan_steps.length) {
+          const plan = document.createElement('details');
+          plan.className = 'record-plan';
+          appendText(plan, 'summary', '', t('chatgptReportPlan'));
+          const planList = document.createElement('ol');
+          block.plan_steps.forEach(step => appendText(planList, 'li', '', String(step || '')));
+          plan.appendChild(planList);
+          details.appendChild(plan);
+        }
+        appendText(details, 'div', 'record-block-text', String(block.text || ''));
+        const sources = Array.isArray(block.sources) ? block.sources : [];
+        if (sources.length) {
+          const count = Number(block.source_count) || sources.length;
+          appendText(details, 'div', 'record-sources-label', t('chatgptReportSources').replace('{count}', String(count)));
+          const sourceList = document.createElement('ol');
+          sources.forEach(source => {
+            const title = String(source?.title || '').trim();
+            const url = String(source?.url || '').trim();
+            appendText(sourceList, 'li', '', title && url ? title + ' ' + url : (title || url));
+          });
+          details.appendChild(sourceList);
+        }
+        return details;
+      }
+      if (kind === 'code_call') {
+        const language = String(block.language || '');
+        appendText(details, 'summary', '', t('chatgptBlockCode')
+          .replace('{language}', language.charAt(0).toUpperCase() + language.slice(1)));
+        const pre = document.createElement('pre');
+        pre.className = 'record-code';
+        pre.textContent = String(block.code || '');
+        details.appendChild(pre);
+        return details;
+      }
+      appendText(details, 'summary', '', t(kind === 'thought' ? 'chatgptBlockThought' : 'chatgptBlockOther'));
+      appendText(details, 'div', 'record-block-text', String((kind === 'thought' ? block.summary : block.text) || ''));
+      return details;
+    }
+
+    function renderChatGptRecord(payload) {
+      const previous = chatGptRecordLatest;
+      chatGptRecordLatest = payload;
+      const state = String(payload?.state || 'loading');
+      const ready = state === 'ready';
+      const blocks = Array.isArray(payload?.blocks) ? payload.blocks : [];
+      let lastReportIndex = -1;
+      blocks.forEach((block, index) => {
+        if (block?.kind === 'report') lastReportIndex = index;
+      });
+      const nodes = blocks.map((block, index) => chatGptRecordBlock(block, index, lastReportIndex));
+
+      // 同一条记录换语言重画时，用户手动展开和收起的状态照旧保留。
+      const sameRecord = !!previous && previous.sessionId === payload?.sessionId && previous.state === 'ready' && ready;
+      const scrollTop = chatGptRecordBody.scrollTop;
+      const openFlags = sameRecord
+        ? Array.from(chatGptRecordBody.querySelectorAll('details')).map(node => node.open)
+        : null;
+      chatGptRecordBody.replaceChildren(...nodes);
+      const folds = Array.from(chatGptRecordBody.querySelectorAll('details'));
+      if (openFlags && openFlags.length === folds.length) {
+        folds.forEach((node, index) => { node.open = openFlags[index]; });
+      }
+      chatGptRecordBody.scrollTop = scrollTop;
+
+      chatgptRecord.dataset.state = state;
+      chatGptRecordConversation.textContent = String(payload?.title || '');
+      chatGptRecordOpen.disabled = !ready;
+      chatGptRecordExport.disabled = !ready;
+      chatGptRecordReload.disabled = state === 'loading';
+      chatGptRecordLeftOut.hidden = true;
+      chatGptRecordNotice.replaceChildren();
+      chatGptRecordNotice.hidden = true;
+      if (state === 'loading') {
+        chatGptRecordCount.textContent = t('chatgptRecordLoading');
+      } else if (ready) {
+        chatGptRecordCount.textContent = t('chatgptRecordCount')
+          .replace('{messages}', String(Number(payload.messageCount) || blocks.length))
+          .replace('{reports}', String(Number(payload.reportCount) || 0));
+        if (Number(payload.leftOutCount) > 0) {
+          chatGptRecordLeftOut.textContent = t('chatgptRecordLeftOut').replace('{count}', String(payload.leftOutCount));
+          chatGptRecordLeftOut.hidden = false;
+        }
+      } else {
+        chatGptRecordCount.textContent = t('chatgptRecordReadFailed');
+        const notice = t(payload?.textKey || 'chatgptBannerApiChanged');
+        chatGptRecordNotice.textContent = notice;
+        chatGptRecordNotice.title = payload?.detail && payload.detail !== notice ? String(payload.detail) : '';
+        chatGptLoginActionsFor(payload?.loginState, payload?.closeArmed).forEach(([labelKey, action]) => {
+          chatGptRecordNotice.appendChild(chatGptRecordActionButton(labelKey, action));
+        });
+        chatGptRecordNotice.hidden = false;
+      }
+    }
+
+    async function closeChatGptRecordWindow() {
+      emitChatGptRecordAction('closed');
+      if (!tauriWindow) return;
+      try {
+        await tauriWindow.close();
+      } catch (error) {
+        await tauriWindow.destroy?.().catch(() => {});
+      }
+    }
+
+    function setupChatGptRecordWindow() {
+      document.title = 'AgentWatcher ChatGPT';
+      chatgptRecord.hidden = false;
+      applyLanguage();
+      renderChatGptRecord({ state: 'loading' });
+      tauriListen?.('agentwatcher-settings-data', event => applyRuntimeSettings(event.payload)).catch(() => {});
+      tauriListen?.('agentwatcher-record-data', event => renderChatGptRecord(event.payload)).catch(() => {});
+      chatGptRecordOpen.addEventListener('click', () => emitChatGptRecordAction('open-in-chatgpt'));
+      chatGptRecordExport.addEventListener('click', () => emitChatGptRecordAction('export'));
+      chatGptRecordReload.addEventListener('click', () => emitChatGptRecordAction('reload'));
+      chatGptRecordClose.addEventListener('click', () => { void closeChatGptRecordWindow(); });
+      emitChatGptRecordAction('hello');
     }
 
     async function applyAlwaysOnTopSetting() {
@@ -17518,10 +18168,14 @@ function analyticsRememberSession(normalized) {
       const workspace = session.workspaceLabel || card.dataset.workspaceLabel || session.workspace || cardText(card, '.workspace') || card.dataset.open || 'Unknown';
       const workspacePath = session.workspacePath || card.dataset.workspacePath || '';
       const title = session.title || cardText(card, '.session-title') || shortCardId(card.dataset.sessionId);
+      const provider = String(session.provider || card.dataset.provider || '');
+      const sessionId = String(session.id || card.dataset.sessionId || '');
+      // 云端对话的清单不带正文。悬浮预览用最近读过、还留在内存里的那条记录的摘要。
+      const chatGptSummary = provider === 'chatgpt' ? chatGptRecordCache.get(sessionId) : null;
 
       return {
-        sessionId: String(session.id || card.dataset.sessionId || ''),
-        provider: String(session.provider || card.dataset.provider || ''),
+        sessionId,
+        provider,
         sessionPath: session.sessionPath || card.dataset.sessionPath || null,
         timeLabel: session.timeLabel || '',
         workspace,
@@ -17529,9 +18183,10 @@ function analyticsRememberSession(normalized) {
         title,
         statusClass: status,
         statusText: statusText(status),
-        lastUser: session.lastUserMessage || t('noUserMessage'),
+        lastUser: provider === 'chatgpt' ? '' : (session.lastUserMessage || t('noUserMessage')),
         lastUserTruncated: !!session.lastUserMessageTruncated,
-        lastAi: session.lastAiMessage || t('noAiMessage'),
+        lastAi: provider === 'chatgpt' ? String(chatGptSummary?.lastMessage || '') : (session.lastAiMessage || t('noAiMessage')),
+        chatgptReportHead: provider === 'chatgpt' ? String(chatGptSummary?.lastReportHead || '') : '',
         lastAiTruncated: !!session.lastAiMessageTruncated,
         lastAiExcerptKind: session.lastAiMessageExcerptKind || null,
         usage: sessionUsageOf(session),
@@ -17546,8 +18201,10 @@ function analyticsRememberSession(normalized) {
 
       // 任意 agent 的会话都给回复框：跟随会话生成或跨引擎生成的建议都填进来。
       // 没有发送通道的 provider 只保留「复制/手写」，不显示发送按钮。
-      if (!!data.sessionId && (tauriInvoke || window.__TAURI_INTERNALS__)) {
-        const previewProvider = String(data.sessionId || '').split(':')[0];
+      const previewProvider = String(data.sessionId || '').split(':')[0];
+      // 云端对话只读，不给回复框。
+      const isChatGptPreview = previewProvider === 'chatgpt';
+      if (!!data.sessionId && (tauriInvoke || window.__TAURI_INTERNALS__) && !isChatGptPreview) {
         const previewSendCommand = previewProvider === 'codex' ? 'send_codex_message'
           : previewProvider === 'zcode' ? 'send_zcode_message' : null;
         const replyBox = document.createElement('div');
@@ -17635,6 +18292,24 @@ function analyticsRememberSession(normalized) {
       appendText(header, 'div', 'session-preview-status ' + data.statusClass, data.statusText);
       body.appendChild(header);
 
+      if (isChatGptPreview) {
+        // 看完整记录的入口放在最上面：悬浮窗矮，摘要长的时候放下面要滚动才点得到。
+        const recordSection = document.createElement('section');
+        recordSection.className = 'session-preview-section session-preview-record';
+        const recordButton = document.createElement('button');
+        recordButton.type = 'button';
+        recordButton.className = 'suggestion-btn';
+        recordButton.setAttribute('data-chatgpt-record-open', '');
+        recordButton.textContent = t('chatgptViewRecord');
+        recordButton.addEventListener('click', event => {
+          event.stopPropagation();
+          if (isPreviewWindow) emitChatGptRecordAction('open', data.sessionId);
+          else void openChatGptRecord(data.sessionId);
+        });
+        recordSection.appendChild(recordButton);
+        body.appendChild(recordSection);
+      }
+
       function makeLabelWithBadge(labelText, badgeKey, badgeClass) {
         const label = document.createElement('div');
         label.className = 'session-preview-label';
@@ -17652,15 +18327,24 @@ function analyticsRememberSession(normalized) {
       userSection.className = 'session-preview-section';
       userSection.appendChild(makeLabelWithBadge(t('lastUser'), data.lastUserTruncated ? 'tailOnly' : null, null));
       appendText(userSection, 'div', 'session-preview-text', data.lastUser);
-      body.appendChild(userSection);
+      if (!isChatGptPreview) body.appendChild(userSection);
 
       const aiSection = document.createElement('section');
       aiSection.className = 'session-preview-section';
       const aiBadgeKey = data.lastAiExcerptKind === 'error' ? 'errorExcerpt' : data.lastAiExcerptKind === 'tail' ? 'tailOnly' : null;
       const aiBadgeClass = data.lastAiExcerptKind === 'error' ? 'error' : null;
       aiSection.appendChild(makeLabelWithBadge(t('lastAi'), aiBadgeKey, aiBadgeClass));
-      appendText(aiSection, 'div', 'session-preview-text', data.lastAi);
+      appendText(aiSection, 'div', 'session-preview-text', data.lastAi || (isChatGptPreview ? t('chatgptPreviewHint') : ''));
       body.appendChild(aiSection);
+
+      // 没读过时上面是一句提示；读过的话再带最后一份报告的开头。
+      if (isChatGptPreview && data.chatgptReportHead) {
+        const reportSection = document.createElement('section');
+        reportSection.className = 'session-preview-section';
+        appendText(reportSection, 'div', 'session-preview-label', t('chatgptPreviewReportHead'));
+        appendText(reportSection, 'div', 'session-preview-text', data.chatgptReportHead);
+        body.appendChild(reportSection);
+      }
 
       // AI 建议区块：右键生成的建议直接显示在预览里
       const suggestion = suggestionBySession.get(String(data.sessionId || ''));
@@ -18066,12 +18750,14 @@ function analyticsRememberSession(normalized) {
     function updatePreviewWindowContent(data) {
       if (!data) return;
       const statusClass = data.statusClass || 'idle';
+      // 云端对话没读过时回复一栏留空，渲染时补上「点开读取完整记录」。
+      const isChatGptPreview = String(data.sessionId || '').startsWith('chatgpt:');
       const localizedData = {
         ...data,
         statusClass,
         statusText: statusText(statusClass),
-        lastUser: fallbackText(data.lastUser, 'noUserMessage'),
-        lastAi: fallbackText(data.lastAi, 'noAiMessage')
+        lastUser: isChatGptPreview ? '' : fallbackText(data.lastUser, 'noUserMessage'),
+        lastAi: isChatGptPreview ? String(data.lastAi || '') : fallbackText(data.lastAi, 'noAiMessage')
       };
       latestSessionPreviewData = localizedData;
       renderSessionPreview(localizedData);
@@ -19135,6 +19821,8 @@ function analyticsRememberSession(normalized) {
       setupTodoWindow();
     } else if (isAnalyticsWindow) {
       setupAnalyticsWindow();
+    } else if (isRecordWindow) {
+      setupChatGptRecordWindow();
     } else if (isPerformanceWindow) {
       setupPerformanceWindow();
       perfAgentScope.addEventListener('click', togglePerformanceAgentProcessScope);
@@ -19153,6 +19841,7 @@ function analyticsRememberSession(normalized) {
       perfProcesses.addEventListener('pointerdown', startPerformanceColumnResize);
     } else {
       tauriListen?.('agentwatcher-preview-hover', cancelSessionPreviewHide).catch(() => {});
+      tauriListen?.('agentwatcher-record-action', event => handleChatGptRecordAction(event?.payload)).catch(() => {});
       renderChatGptBanner();
       tauriListen?.('agentwatcher-preview-close', () => { sessionPreviewDesiredVisible = false; }).catch(() => {});
       tauriListen?.('agentwatcher-sessions-changed', scheduleEventRefresh).catch(() => {});
@@ -19382,6 +20071,10 @@ function analyticsRememberSession(normalized) {
       handoffAnalyze.addEventListener('click', () => {
         closeHandoffMenu();
         if (handoffSourceCard) openAnalyticsForSession(handoffSourceCard.dataset.sessionId);
+      });
+      handoffViewRecord.addEventListener('click', () => {
+        closeHandoffMenu();
+        void openChatGptRecord(handoffSourceSession?.id || handoffSourceCard?.dataset.sessionId || '');
       });
       handoffPackageSession.addEventListener('click', async () => {
         closeHandoffMenu();

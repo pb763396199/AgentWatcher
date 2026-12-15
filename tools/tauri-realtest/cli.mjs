@@ -1335,12 +1335,18 @@ async function runChatGptSessionFlow() {
     return value.trim();
   };
   const waitBannerState = async (expected, waitMs) => {
-    await page.waitForFunction(
-      want => document.querySelector('#chatgptBanner')?.dataset.state === want,
-      expected,
-      { timeout: waitMs },
-    );
-    return banner.getAttribute('data-state');
+    const deadline = Date.now() + waitMs;
+    let lastState = '';
+    while (Date.now() < deadline) {
+      lastState = await banner.getAttribute('data-state').catch(() => '');
+      if (lastState === expected) return lastState;
+      // 「没有按预期返回数据」不会自己好起来，多半是网络不稳，等着也是白等，直接报出来。
+      if (lastState === 'api_changed' && expected !== 'api_changed') {
+        throw new Error(`横幅报「没有按预期返回数据」，等不到「${expected}」。多半是网络不稳，稍后重跑。横幅文字：${await bannerText()}`);
+      }
+      await delay(250);
+    }
+    throw new Error(`等了 ${waitMs} 毫秒横幅没到「${expected}」，停在「${lastState}」。横幅文字：${await bannerText()}`);
   };
   const bannerText = async () => (await page.locator('#chatgptBannerText').textContent().catch(() => '')).trim();
   const actionLabel = async action => (await banner.locator(`[data-chatgpt-action="${action}"]`).textContent().catch(() => '')).trim();
@@ -1474,11 +1480,228 @@ async function runChatGptSessionFlow() {
     throw new Error('Chrome 被结束后登录档里留着锁文件，下次会被误判成「被占」');
   }
 
+  // 只筛出云端对话，卡片才一定在可见区里，悬浮和右键才点得到。
+  await resetMainFilters(page);
+  await selectProviderFilter(page, 'chatgpt');
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.lane .session-card'))
+    .some(node => node.dataset.provider === 'chatgpt'), null, { timeout: 30000 });
+  const recordCard = page.locator('.lane .session-card[data-provider="chatgpt"]').first();
+  await recordCard.waitFor({ state: 'visible', timeout: 10000 });
+  await recordCard.scrollIntoViewIfNeeded();
+  const sessionId = String(await recordCard.getAttribute('data-session-id') || '');
+  if (!sessionId.startsWith('chatgpt:')) {
+    throw new Error(`云端对话卡片的编号不是 chatgpt: 开头：${sessionId}`);
+  }
+
+  // 悬浮预览只看文字长度和按钮文字，不把对话正文记进结果。
+  const hoverPreview = async () => {
+    await recordCard.locator('.card-expand-btn').hover();
+    const previewPage = await waitForPage(candidate => candidate.url().includes('preview=1'), '悬浮预览窗', 20000);
+    await assertTauriPage(previewPage, '悬浮预览窗');
+    await previewPage.waitForFunction(() => document.visibilityState === 'visible'
+      && !!document.querySelector('[data-chatgpt-record-open]'), null, { timeout: 15000 });
+    return previewPage;
+  };
+  const leavePreview = async previewPage => {
+    await page.mouse.move(1, 1);
+    // 鼠标离开后悬浮窗 1.8 秒才收起。
+    const hideDeadline = Date.now() + 10000;
+    while (Date.now() < hideDeadline
+      && await previewPage.evaluate(() => document.visibilityState === 'visible').catch(() => false)) {
+      await delay(200);
+    }
+    await closeSettings();
+    await ensureWatcherSurface(page);
+  };
+  const previewShape = previewPage => previewPage.evaluate(() => {
+    const firstText = (document.querySelector('.session-preview .session-preview-text')?.textContent || '').trim();
+    const entry = document.querySelector('[data-chatgpt-record-open]');
+    const entryRect = entry ? entry.getBoundingClientRect() : null;
+    return {
+      hintShown: firstText === '点开读取完整记录',
+      textLengths: Array.from(document.querySelectorAll('.session-preview .session-preview-text'))
+        .map(node => (node.textContent || '').trim().length),
+      button: entry?.textContent?.trim() || '',
+      // 入口不用滚动就点得到。
+      entryVisible: !!entryRect && entryRect.height > 0 && entryRect.top >= 0 && entryRect.bottom <= window.innerHeight,
+      replyBox: !!document.querySelector('.session-preview-reply-box'),
+    };
+  });
+
+  // 6. 没读过：悬浮预览给一句提示和入口，不给回复框。
+  let previewPage = await hoverPreview();
+  const unreadPreview = await previewShape(previewPage);
+  if (!unreadPreview.hintShown) {
+    throw new Error('没读过完整记录时，悬浮预览没有显示「点开读取完整记录」');
+  }
+  if (unreadPreview.button !== '查看完整记录' || unreadPreview.replyBox || !unreadPreview.entryVisible) {
+    throw new Error(`没读过时悬浮预览的入口不对：按钮「${unreadPreview.button}」，不用滚动看得到 ${unreadPreview.entryVisible}，回复框 ${unreadPreview.replyBox}`);
+  }
+  await leavePreview(previewPage);
+
+  // 7. 完整记录：右键卡片走「查看完整记录」。
+  await recordCard.click({ button: 'right' });
+  await page.locator('#handoffViewRecord').waitFor({ state: 'visible', timeout: 5000 });
+  if (await page.locator('#handoffPackageSession').isVisible()) {
+    throw new Error('云端对话的右键菜单里不该有「打包会话」');
+  }
+  await page.locator('#handoffViewRecord').click();
+  const recordPage = await waitForPage(candidate => candidate.url().includes('record=1'), '完整记录窗口', 20000);
+  await assertTauriPage(recordPage, '完整记录窗口');
+  await recordPage.waitForFunction(() => document.body.classList.contains('is-record-window'), null, { timeout: 10000 });
+  await recordPage.waitForFunction(() => document.querySelector('#chatgptRecord')?.dataset.state === 'ready', null, { timeout: 60000 });
+  states.push('record_ready');
+  // 正文里有用户的对话，这里只数个数。
+  const record = await recordPage.evaluate(() => {
+    const blocks = Array.from(document.querySelectorAll('#chatGptRecordBody .record-block'));
+    const reports = blocks.filter(block => block.dataset.kind === 'report');
+    return {
+      count: document.querySelector('#chatGptRecordCount')?.textContent || '',
+      blocks: blocks.length,
+      reports: reports.length,
+      openBlocks: document.querySelectorAll('#chatGptRecordBody details[open]').length,
+      lastReportOpen: reports.length ? reports[reports.length - 1].open : false,
+      noticeHidden: document.querySelector('#chatGptRecordNotice')?.hidden !== false,
+    };
+  });
+  // 对话一直在长，条数不写死，拿计数行和正文里的块数互相核对。
+  const counted = /^当前分支 (\d+) 条消息，(\d+) 份报告$/.exec(record.count);
+  if (!counted) {
+    throw new Error(`计数行不是「当前分支 N 条消息，M 份报告」：${record.count}`);
+  }
+  const messages = Number(counted[1]);
+  const reports = Number(counted[2]);
+  if (record.blocks !== messages) {
+    throw new Error(`正文里有 ${record.blocks} 块，计数行写的是 ${messages} 条`);
+  }
+  if (record.reports !== reports) {
+    throw new Error(`正文里有 ${record.reports} 份报告，计数行写的是 ${reports} 份`);
+  }
+  // 默认只展开最后一份报告，其余折叠块都收着。
+  if (record.openBlocks !== (reports > 0 ? 1 : 0) || (reports > 0 && !record.lastReportOpen)) {
+    throw new Error(`默认展开的折叠块有 ${record.openBlocks} 个，最后一份报告${record.lastReportOpen ? '' : '没有'}展开`);
+  }
+  if (!record.noticeHidden) {
+    throw new Error('读到完整记录以后窗口里还挂着读不了的提醒');
+  }
+  const recordScreenshot = await saveViewportScreenshot(recordPage, 'chatgpt-record.png');
+
+  // 8. 导出 Markdown：主窗口落盘，提示里带路径。
+  await recordPage.locator('#chatGptRecordExport').click();
+  const toastHandle = await page.waitForFunction(() => {
+    const text = document.querySelector('#toast')?.textContent || '';
+    return text.includes('已导出：') ? text : false;
+  }, null, { timeout: 30000 });
+  const toastText = String(await toastHandle.jsonValue());
+  const exportedPath = toastText.slice(toastText.indexOf('已导出：') + '已导出：'.length).trim();
+  if (!exportedPath || !fs.existsSync(exportedPath)) {
+    throw new Error(`提示里的导出文件不存在：${exportedPath}`);
+  }
+  const exportedFirstLine = fs.readFileSync(exportedPath, 'utf8').split('\n', 1)[0];
+  if (!exportedFirstLine.startsWith('# ')) {
+    throw new Error('导出的 Markdown 第一行不是标题');
+  }
+  fs.rmSync(exportedPath, { force: true });
+
+  // 9. 语言和主题跟主窗口走，四种组合各截一张。
+  const originalTheme = await page.evaluate(() => document.body.dataset.theme || 'dark');
+  const zhCount = `当前分支 ${messages} 条消息，${reports} 份报告`;
+  const enCount = `${messages} messages and ${reports} reports on the current branch`;
+  const combos = [
+    ['zh', 'dark', zhCount, '导出 Markdown', 'chatgpt-record-zh-dark.png'],
+    ['zh', 'light', zhCount, '导出 Markdown', 'chatgpt-record-zh-light.png'],
+    ['en', 'dark', enCount, 'Export Markdown', 'chatgpt-record-en-dark.png'],
+    ['en', 'light', enCount, 'Export Markdown', 'chatgpt-record-en-light.png'],
+  ];
+  const comboScreenshots = [];
+  for (const [lang, theme, countText, exportLabel, fileName] of combos) {
+    await openSettingsPanel(page);
+    await page.locator(`[data-setting-lang="${lang}"]`).click();
+    await page.locator(`[data-setting-theme="${theme}"]`).click();
+    await recordPage.waitForFunction(([wantLang, wantTheme]) => (
+      document.body.dataset.lang === wantLang && document.body.dataset.theme === wantTheme
+    ), [lang, theme], { timeout: 10000 });
+    await recordPage.waitForFunction(([wantCount, wantLabel]) => (
+      (document.querySelector('#chatGptRecordCount')?.textContent || '') === wantCount
+      && (document.querySelector('#chatGptRecordExport')?.textContent || '').trim() === wantLabel
+    ), [countText, exportLabel], { timeout: 10000 });
+    comboScreenshots.push(await saveViewportScreenshot(recordPage, fileName));
+  }
+  // 切回中文和原来的主题。
+  await openSettingsPanel(page);
+  await page.locator('[data-setting-lang="zh"]').click();
+  await page.locator(`[data-setting-theme="${originalTheme}"]`).click();
+  await recordPage.waitForFunction(wantTheme => (
+    document.body.dataset.lang === 'zh' && document.body.dataset.theme === wantTheme
+  ), originalTheme, { timeout: 10000 });
+  await recordPage.waitForFunction(wantCount => (
+    (document.querySelector('#chatGptRecordCount')?.textContent || '') === wantCount
+  ), zhCount, { timeout: 10000 });
+  await closeSettings();
+
+  // 10. 读不了时，窗口里显示和横幅一样的提醒和按钮。换一个没登录的登录档，点「再读一次」。
+  await setProfileDir(freshProfile);
+  await recordPage.locator('#chatGptRecordReload').click();
+  await recordPage.waitForFunction(() => document.querySelector('#chatgptRecord')?.dataset.state === 'error', null, { timeout: 60000 });
+  states.push('record_error');
+  const failed = await recordPage.evaluate(() => ({
+    notice: document.querySelector('#chatGptRecordNotice')?.textContent || '',
+    loginButton: document.querySelector('#chatGptRecordNotice [data-chatgpt-action="login"]')?.textContent?.trim() || '',
+    exportDisabled: document.querySelector('#chatGptRecordExport')?.disabled !== false,
+    reloadDisabled: document.querySelector('#chatGptRecordReload')?.disabled === true,
+  }));
+  if (!failed.notice.includes('要先登录') || failed.loginButton !== '打开登录窗口') {
+    throw new Error(`完整记录窗口里读不了时的提醒不对：${failed.notice} 按钮「${failed.loginButton}」`);
+  }
+  if (!failed.exportDisabled || failed.reloadDisabled) {
+    throw new Error('读不了的时候「导出」该停用，「再读一次」该能点');
+  }
+  const failedScreenshot = await saveViewportScreenshot(recordPage, 'chatgpt-record-read-failed.png');
+  // 换回原来的登录档：登录查通过以后窗口自己接着读。
+  await setProfileDir(originalProfileDir);
+  await recordPage.waitForFunction(() => document.querySelector('#chatgptRecord')?.dataset.state === 'ready', null, { timeout: 60000 });
+  states.push('record_ready');
+  await waitBannerState('ok', 60000);
+  fs.rmSync(freshProfile, { recursive: true, force: true });
+
+  // 11. 读过以后：悬浮预览显示最后一条回复的末尾和入口。
+  await ensureWatcherSurface(page);
+  previewPage = await hoverPreview();
+  const readPreview = await previewShape(previewPage);
+  if (readPreview.hintShown || !readPreview.textLengths[0]) {
+    throw new Error('读过完整记录以后，悬浮预览没有显示最后一条回复');
+  }
+  if (readPreview.button !== '查看完整记录' || readPreview.replyBox || !readPreview.entryVisible) {
+    throw new Error(`悬浮预览的入口不对：按钮「${readPreview.button}」，不用滚动看得到 ${readPreview.entryVisible}，回复框 ${readPreview.replyBox}`);
+  }
+  const previewScreenshot = await saveViewportScreenshot(previewPage, 'chatgpt-preview.png');
+  await leavePreview(previewPage);
+
+  // 12. 关掉完整记录窗口，恢复筛选。
+  await recordPage.locator('#chatGptRecordClose').click();
+  const closeDeadline = Date.now() + 10000;
+  while (!recordPage.isClosed() && Date.now() < closeDeadline) {
+    await delay(200);
+  }
+  if (!recordPage.isClosed()) {
+    throw new Error('点「关闭」以后完整记录窗口还在');
+  }
+  await resetMainFilters(page);
+
   return {
     徽标: badge,
     走到的状态: states,
     没登录: { 横幅文字: notLoggedInText, 登录按钮: loginLabel, 截图: notLoggedInScreenshot },
     被占: { 横幅文字: busyText, 关闭按钮: closeLabel, 截图: busyScreenshot, 关闭后截图: closedScreenshot },
+    完整记录: {
+      计数行: record.count,
+      默认展开的折叠块: record.openBlocks,
+      截图: recordScreenshot,
+      语言主题截图: comboScreenshots,
+    },
+    导出: { 提示: '已导出：…', 文件后缀: path.extname(exportedPath), 首行是标题: true },
+    读不了时: { 窗口里的提醒: failed.notice, 登录按钮: failed.loginButton, 截图: failedScreenshot },
+    悬浮预览: { 没读过: '点开读取完整记录', 读过以后: '最后一条回复的末尾', 按钮: readPreview.button, 截图: previewScreenshot },
   };
 }
 
@@ -2519,6 +2742,7 @@ async function getMainPage() {
           && !body.classList.contains('is-handoff-window')
           && !body.classList.contains('is-todo-window')
           && !body.classList.contains('is-performance-window')
+          && !body.classList.contains('is-record-window')
           && !!document.querySelector('.watcher-window')
           && !!document.querySelector('#settingsToggle')
           && !!document.querySelector('#todoToggle');
