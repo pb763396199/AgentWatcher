@@ -4376,6 +4376,9 @@ pub fn prepare_handoff_source_context_blocking(
     if provider == "zcode" {
         return prepare_zcode_handoff_source_context(&request);
     }
+    if provider == "chatgpt" {
+        return prepare_chatgpt_handoff_source_context(&request);
+    }
 
     Ok(HandoffSourceContext {
         provider: provider.to_string(),
@@ -4389,6 +4392,54 @@ pub fn prepare_handoff_source_context_blocking(
         message_count: 0,
         warning: None,
     })
+}
+
+/// 把完整记录窗口里已经拿到的 Markdown 存成接续来源文件，不再启动 Chrome 读一次。
+pub fn save_chatgpt_markdown(id: &str, markdown: &str) -> Result<PathBuf, String> {
+    let conversation_id = clean_option(Some(id))
+        .and_then(chatgpt_thread_id_from_session_id)
+        .ok_or_else(|| "Missing ChatGPT source conversation id".to_string())?;
+    if markdown.trim().is_empty() {
+        return Err("没有可导出的内容".to_string());
+    }
+    write_handoff_source_markdown("chatgpt", conversation_id, current_time_ms(), markdown)
+}
+
+/// ChatGPT 云端对话做接续来源：带着用户的登录读一次对话，导出成 Markdown，来源文件指向它。
+/// 这一步会启动一次无窗口的 Chrome、访问一次 ChatGPT，不是纯读。
+fn prepare_chatgpt_handoff_source_context(
+    request: &HandoffSourceContextRequest,
+) -> Result<HandoffSourceContext, String> {
+    let conversation_id = clean_option(request.id.as_deref())
+        .and_then(chatgpt_thread_id_from_session_id)
+        .ok_or_else(|| "Missing ChatGPT source conversation id".to_string())?
+        .to_string();
+    let paths = chatgpt_paths_from_env().map_err(chatgpt_browser::chatgpt_access_error_text)?;
+    let (transcript, path) =
+        chatgpt_browser::export_chatgpt_conversation(&paths, &conversation_id)?;
+    Ok(HandoffSourceContext {
+        provider: "chatgpt".to_string(),
+        session_id: Some(conversation_id),
+        primary_source_file: Some(path_to_cli_string(&path)),
+        inline_summary: None,
+        message_count: transcript.message_count,
+        warning: None,
+    })
+}
+
+/// 命令行和接续导出让用户指定登录档和 Chrome 位置的办法：两个环境变量，
+/// `AGENTWATCHER_CHATGPT_PROFILE` 和 `AGENTWATCHER_CHATGPT_CHROME`；没给就按默认顺序找。
+fn chatgpt_paths_from_env(
+) -> Result<chatgpt_browser::ChatgptBrowserPaths, chatgpt_browser::ChatgptAccessError> {
+    let profile_dir = std::env::var("AGENTWATCHER_CHATGPT_PROFILE").ok();
+    let chrome_path = std::env::var("AGENTWATCHER_CHATGPT_CHROME").ok();
+    chatgpt_browser::resolve_chatgpt_paths(profile_dir.as_deref(), chrome_path.as_deref())
+}
+
+/// 从会话编号里取对话编号，只认 `chatgpt:` 开头的。
+fn chatgpt_thread_id_from_session_id(id: &str) -> Option<&str> {
+    let thread_id = id.trim().strip_prefix("chatgpt:")?.trim();
+    (!thread_id.is_empty()).then_some(thread_id)
 }
 
 // ---------- 会话交接包（跨电脑打包传递） ----------
@@ -20590,6 +20641,59 @@ fn suggestion_workspace_path(session_id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---------- ChatGPT 云端对话导出 ----------
+
+    #[test]
+    fn chatgpt_export_saves_markdown_under_handoff_sources() {
+        let id = format!("chatgpt:{}", uuid::Uuid::new_v4());
+        let markdown = "# 标题\n\n正文。\n";
+        let path = save_chatgpt_markdown(&id, markdown).expect("markdown is saved");
+        let path_text = path.to_string_lossy().replace('\\', "/");
+        assert!(path_text.contains("/handoff-sources/chatgpt/"), "path: {path_text}");
+        assert!(path.extension().is_some_and(|extension| extension == "md"));
+        assert_eq!(std::fs::read_to_string(&path).expect("read back"), markdown);
+        let _ = std::fs::remove_file(path);
+
+        // 编号不带 chatgpt: 前缀，或者没有正文，都不落盘。
+        assert!(save_chatgpt_markdown("codex:abc", markdown).is_err());
+        assert!(save_chatgpt_markdown(&id, "   ").is_err());
+    }
+
+    #[test]
+    fn chatgpt_export_error_text_names_the_cause() {
+        use crate::chatgpt_browser::{chatgpt_access_error_text, ChatgptAccessError};
+        let texts: Vec<String> = [
+            ChatgptAccessError::ChromeMissing,
+            ChatgptAccessError::ProfileBusy,
+            ChatgptAccessError::NotLoggedIn,
+            ChatgptAccessError::Expired,
+            ChatgptAccessError::OtherAccount,
+            ChatgptAccessError::ApiChanged,
+            ChatgptAccessError::Network,
+        ]
+        .into_iter()
+        .map(chatgpt_access_error_text)
+        .collect();
+        for text in &texts {
+            assert!(!text.trim().is_empty());
+        }
+        // 「认不出返回」和「网络不通」给用户的是同一句，其余各不相同。
+        let distinct: std::collections::HashSet<&String> = texts.iter().collect();
+        assert_eq!(distinct.len(), 6);
+        assert!(texts[1].contains("Chrome 窗口"));
+        assert!(texts[2].contains("要先登录"));
+    }
+
+    #[test]
+    fn chatgpt_export_thread_id_from_session_id() {
+        assert_eq!(chatgpt_thread_id_from_session_id("chatgpt:abc"), Some("abc"));
+        assert_eq!(chatgpt_thread_id_from_session_id(" chatgpt:abc "), Some("abc"));
+        assert_eq!(chatgpt_thread_id_from_session_id("chatgpt:"), None);
+        assert_eq!(chatgpt_thread_id_from_session_id("codex:abc"), None);
+        assert_eq!(chatgpt_thread_id_from_session_id("abc"), None);
+        assert_eq!(chatgpt_thread_id_from_session_id(""), None);
+    }
     use serde_json::json;
 
     #[test]

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::chatgpt_transcript::Transcript;
 use crate::{spawn_in_kill_on_close_job, KillOnCloseJob};
 
 /// 标签页的落地页。和接口同域名，网页才会带着登录去请求；选它是因为它比首页轻得多。
@@ -216,6 +217,52 @@ pub fn close_chatgpt_profile_browsers(profile_dir: &str) -> Result<usize, String
         std::thread::sleep(POLL_INTERVAL);
     }
     Ok(closed)
+}
+
+/// 读一条云端对话并导出成接续来源用的 Markdown，落在
+/// `%TEMP%\AgentWatcher\handoff-sources\chatgpt\`。返回解析好的记录和文件路径。
+/// 读不了时返回的错误文字和界面上的提醒是同一句。
+pub fn export_chatgpt_conversation(
+    paths: &ChatgptBrowserPaths,
+    conversation_id: &str,
+) -> Result<(Transcript, PathBuf), String> {
+    let raw = read_chatgpt_conversation(paths, conversation_id).map_err(chatgpt_access_error_text)?;
+    let value: Value = serde_json::from_str(&raw).map_err(|error| format!("ChatGPT 返回的不是 JSON：{error}"))?;
+    let transcript = crate::chatgpt_transcript::parse_conversation(&value)
+        .map_err(|error| format!("ChatGPT 返回的数据认不出：{error}"))?;
+    let markdown = crate::chatgpt_transcript::transcript_markdown(&transcript);
+    let path = crate::write_handoff_source_markdown(
+        "chatgpt",
+        conversation_id,
+        crate::current_time_ms(),
+        &markdown,
+    )?;
+    Ok((transcript, path))
+}
+
+/// 七种读不了的原因各对应一句给人看的提醒。横幅、完整记录窗口和命令行共用。
+pub fn chatgpt_access_error_text(error: ChatgptAccessError) -> String {
+    match error {
+        ChatgptAccessError::ChromeMissing => {
+            "没找到 Chrome。请在设置里填 chrome.exe 的位置。".to_string()
+        }
+        ChatgptAccessError::ProfileBusy => {
+            "有一个 Chrome 窗口正开着这个登录档，读不了。请先把它关掉。".to_string()
+        }
+        ChatgptAccessError::NotLoggedIn => {
+            "读取 ChatGPT 云端对话要先登录 ChatGPT。登录只在 AgentWatcher 借用的那个 Chrome 登录档里做，不碰你平时用的浏览器。".to_string()
+        }
+        ChatgptAccessError::Expired => {
+            "ChatGPT 的登录过期了，要重新登录。登录只在 AgentWatcher 借用的那个 Chrome 登录档里做。".to_string()
+        }
+        ChatgptAccessError::OtherAccount => {
+            "这条对话不在登录档当前登录的账号下。请在那个 Chrome 登录档里切换账号。".to_string()
+        }
+        // 网络不通和接口变了，用户看到的都是「没按预期返回」，给同一句。
+        ChatgptAccessError::ApiChanged | ChatgptAccessError::Network => {
+            "ChatGPT 没有按预期返回数据。可能改了接口，也可能网络不通，稍后再试。".to_string()
+        }
+    }
 }
 
 /// 一条进程启动命令行是不是带着 `--user-data-dir=<登录档>`。不分大小写，
