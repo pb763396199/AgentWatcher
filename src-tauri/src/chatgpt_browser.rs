@@ -200,7 +200,6 @@ pub fn read_chatgpt_conversation(
 
 /// 用同一个登录档开一个普通的 Chrome 窗口打开给定网址。窗口不挂在 AgentWatcher 的
 /// 作业对象上，AgentWatcher 退出后窗口留着。
-/// 开一个普通的 Chrome 窗口打开给定网址。
 /// 后台正在读的时候要等它读完：那个无窗口的 Chrome 占着同一个登录档，
 /// 这时启动的 Chrome 会把网址交给它，窗口看不见，读完就跟着关了。
 pub fn open_chatgpt_url(paths: &ChatgptBrowserPaths, url: &str) -> Result<(), String> {
