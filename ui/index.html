@@ -16,6 +16,8 @@
       document.documentElement.classList.add('is-performance-window-pending');
     } else if (bootParams.get('analytics') === '1') {
       document.documentElement.classList.add('is-analytics-window-pending');
+    } else if (bootParams.get('record') === '1') {
+      document.documentElement.classList.add('is-record-window-pending');
     }
   </script>
   <style>
@@ -219,6 +221,12 @@
       border-color: #1a73e8;
       background: #e8f0fe;
       color: #1a73e8;
+    }
+
+    body[data-theme="light"] .provider.cg {
+      border-color: #b23a52;
+      background: #fdeef1;
+      color: #9c2a40;
     }
 
     body[data-theme="light"] .lane-header {
@@ -635,6 +643,18 @@
       background: var(--surface-3);
       color: var(--text);
       font: 12px/1.4 Consolas, monospace;
+    }
+
+    .setting-text {
+      grid-column: 1 / -1;
+      width: 100%;
+      height: 26px;
+      padding: 0 7px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-3);
+      color: var(--text);
+      font-size: 12px;
     }
 
     .setting-number::-webkit-outer-spin-button,
@@ -1470,6 +1490,7 @@
     .provider.zc { color: #c586c0; border-color: #c586c0; }
     .provider.wb { color: #89d185; border-color: #89d185; }
     .provider.agy { color: #8ab4f8; border-color: #8ab4f8; }
+    .provider.cg { color: #e07a8b; border-color: #e07a8b; }
     .time {
       min-width: 0;
       overflow: hidden;
@@ -5837,6 +5858,10 @@
             <input class="setting-check" id="includeAntigravity" type="checkbox" checked />
           </div>
           <div class="setting-row">
+            <label for="includeChatgpt" data-i18n="includeChatgpt">ChatGPT cloud conversations</label>
+            <input class="setting-check" id="includeChatgpt" type="checkbox" checked />
+          </div>
+          <div class="setting-row">
             <label for="includePlayground" data-i18n="includePlayground">WorkBuddy playground sessions</label>
             <input class="setting-check" id="includePlayground" type="checkbox" checked />
           </div>
@@ -5847,6 +5872,14 @@
           <div class="setting-row">
             <label for="workspacePathBlacklist" data-i18n="workspacePathBlacklist">Workspace path blacklist</label>
             <textarea class="setting-path-list" id="workspacePathBlacklist" rows="2" spellcheck="false" data-i18n-placeholder="workspacePathBlacklistPlaceholder">%TEMP%</textarea>
+          </div>
+          <div class="setting-row">
+            <label for="chatgptProfileDir" data-i18n="chatgptProfileDir">Chrome profile folder</label>
+            <input class="setting-text" id="chatgptProfileDir" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="chatgptProfileDirPlaceholder" placeholder="Leave empty to use %USERPROFILE%\.oracle\browser-profile, or create one" />
+          </div>
+          <div class="setting-row">
+            <label for="chatgptChromePath" data-i18n="chatgptChromePath">Path to chrome.exe</label>
+            <input class="setting-text" id="chatgptChromePath" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="chatgptChromePathPlaceholder" placeholder="Leave empty to use the default install location" />
           </div>
         </div>
                 </div>
@@ -6127,6 +6160,7 @@
         <button class="handoff-menu-item" id="handoffCopyId" type="button" data-i18n="handoffCopyId">Copy session ID</button>
         <button class="handoff-menu-item" id="handoffQuickCopy" type="button" data-i18n="handoffCopyPrompt">Copy handoff prompt</button>
         <button class="handoff-menu-item" id="handoffPackageSession" type="button" data-i18n="handoffPackageSession">Package session for cross-PC handoff</button>
+        <button class="handoff-menu-item" id="handoffViewRecord" type="button" data-i18n="chatgptViewRecord" hidden>View full record</button>
         <div class="handoff-menu-sep" id="handoffSuggestSep" hidden></div>
         <button class="handoff-menu-item" id="handoffSuggestRegen" type="button" data-i18n="suggestionMenuRegen" hidden>生成 AI 建议回复</button>
         <button class="handoff-menu-item" id="handoffSuggestViaCodex" type="button" data-i18n="suggestionMenuViaCodex" hidden>用 Codex 生成建议</button>
@@ -6496,6 +6530,7 @@
     const isTodoWindow = runtimeParams.get('todo') === '1';
     const isPerformanceWindow = runtimeParams.get('performance') === '1';
     const isAnalyticsWindow = runtimeParams.get('analytics') === '1';
+    const isRecordWindow = runtimeParams.get('record') === '1';
     if (tauriInvoke) {
       try {
         const runtimeState = await tauriInvoke('get_debug_runtime_state');
@@ -6549,6 +6584,7 @@
     if (isTodoWindow) document.body.classList.add('is-todo-window');
     if (isPerformanceWindow) document.body.classList.add('is-performance-window');
     if (isAnalyticsWindow) document.body.classList.add('is-analytics-window');
+    if (isRecordWindow) document.body.classList.add('is-record-window');
     const root = document.documentElement;
     const toast = document.getElementById('toast');
     const sessionScroll = document.getElementById('sessionScroll');
@@ -6597,6 +6633,9 @@
     const includeZcode = document.getElementById('includeZcode');
     const includeWorkbuddy = document.getElementById('includeWorkbuddy');
     const includeAntigravity = document.getElementById('includeAntigravity');
+    const includeChatgpt = document.getElementById('includeChatgpt');
+    const chatgptProfileDir = document.getElementById('chatgptProfileDir');
+    const chatgptChromePath = document.getElementById('chatgptChromePath');
     const includePlayground = document.getElementById('includePlayground');
     const hideArchived = document.getElementById('hideArchived');
     const workspacePathBlacklist = document.getElementById('workspacePathBlacklist');
@@ -6666,6 +6705,7 @@
     const handoffOpenSource = document.getElementById('handoffOpenSource');
     const handoffAnalyze = document.getElementById('handoffAnalyze');
     const handoffPackageSession = document.getElementById('handoffPackageSession');
+    const handoffViewRecord = document.getElementById('handoffViewRecord');
     const handoffLayer = document.getElementById('handoffLayer');
     const handoffPanel = document.getElementById('handoffPanel');
     const handoffTitlebar = document.getElementById('handoffTitlebar');
@@ -6898,6 +6938,9 @@
       includeZcode: true,
       includeWorkbuddy: true,
       includeAntigravity: true,
+      includeChatgpt: true,
+      chatgptProfileDir: '',
+      chatgptChromePath: '',
       includePlayground: true,
       hideArchived: true,
       workspacePathBlacklist: ['%TEMP%'],
@@ -7051,6 +7094,46 @@
         handoffParserHintZcode: 'ZCode sessions are exported by AgentWatcher from the local ZCode SQLite database into the primary source file. Read that file first; there is no provider resource link for ZCode.',
         handoffParserHintWorkbuddy: 'WorkBuddy transcripts are JSONL event streams stored under ~/.workbuddy/projects/<workspace>/<session id>.jsonl. The primary source file is that raw JSONL; read it with a JSONL-aware viewer.',
         handoffParserHintAntigravity: 'Antigravity conversation bodies are protobuf blobs inside SQLite at ~/.gemini/antigravity/conversations/<session id>.db and are not directly readable. The exported markdown under handoff-sources/antigravity/ is the readable form; prefer that export.',
+        handoffProviderChatgpt: 'ChatGPT cloud conversations',
+        includeChatgpt: 'ChatGPT cloud conversations',
+        chatgptProfileDir: 'Chrome profile folder',
+        chatgptProfileDirPlaceholder: 'Leave empty to use %USERPROFILE%\\.oracle\\browser-profile, or create one',
+        chatgptChromePath: 'Path to chrome.exe',
+        chatgptChromePathPlaceholder: 'Leave empty to use the default install location',
+        chatgptOpened: 'Opened in Chrome',
+        chatgptViewRecord: 'View full record',
+        handoffParserHintChatgpt: 'The source is an exported Markdown file with every message and report',
+        chatgptBannerNotLoggedIn: 'Reading ChatGPT cloud conversations requires signing in to ChatGPT. Sign-in happens only in the Chrome profile AgentWatcher borrows; your everyday browser is untouched.',
+        chatgptBannerBusy: 'A Chrome window is using this profile, so it cannot be read. Close it first.',
+        chatgptBannerChromeMissing: 'Chrome was not found. Set the path to chrome.exe in Settings.',
+        chatgptBannerApiChanged: 'ChatGPT did not return the expected data. The API may have changed or the network is down; try again later.',
+        chatgptBannerOtherAccount: 'This conversation belongs to a different account than the one signed in on this profile. Switch accounts in that Chrome profile.',
+        chatgptBannerLoggedIn: 'Signed in',
+        chatgptActionLogin: 'Open sign-in window',
+        chatgptActionRetryBusy: 'I closed it, try again',
+        chatgptActionRetryShort: 'Try again',
+        chatgptActionClose: 'Close it for me',
+        chatgptActionConfirmClose: 'Confirm close',
+        chatgptActionSettings: 'Open Settings',
+        chatgptCloseNone: 'No Chrome window was found using this profile',
+        chatgptRecordTitle: 'Full record',
+        chatgptRecordLoading: 'Reading, about 5 seconds',
+        chatgptRecordCount: '{messages} messages and {reports} reports on the current branch',
+        chatgptRecordLeftOut: '{count} more are off the current branch and not shown',
+        chatgptRecordOpen: 'Open in ChatGPT',
+        chatgptRecordExport: 'Export Markdown',
+        chatgptRecordReload: 'Read again',
+        chatgptRecordExported: 'Exported: {path}',
+        chatgptRecordReadFailed: 'Could not read the full record',
+        chatgptBlockUser: 'User',
+        chatgptBlockReply: 'Reply',
+        chatgptBlockBlocked: 'ChatGPT\'s safety review blocked this message; its text cannot be read.',
+        chatgptBlockThought: 'Thinking',
+        chatgptBlockCode: 'Ran some {language}',
+        chatgptBlockOther: 'Other content',
+        chatgptReportPlan: 'Research plan',
+        chatgptReportSources: '{count} sources',
+        chatgptPreviewHint: 'Open to read the full record',
         agentTaskTitle: 'AgentTask',
         watcherWindowLabel: 'AgentWatcher Windows app window',
         agentTaskFaceLabel: 'AgentTask workspace todo',
@@ -7238,6 +7321,46 @@
         handoffParserHintZcode: 'ZCode 会话由 AgentWatcher 从本机 ZCode SQLite 数据库导出为主要来源文件。先读取该文件；ZCode 没有 provider resource 链接。',
         handoffParserHintWorkbuddy: 'WorkBuddy 正文是 ~/.workbuddy/projects/<工作区>/<会话 id>.jsonl 的事件流。主要来源文件就是这份原始 JSONL；用支持 JSONL 的查看器读取。',
         handoffParserHintAntigravity: 'Antigravity 正文存在 ~/.gemini/antigravity/conversations/<会话 id>.db 的 SQLite 里，payload 是 protobuf 二进制，不能直接读。handoff-sources/antigravity/ 下导出的 Markdown 是可读形态，优先读那份导出。',
+        handoffProviderChatgpt: 'ChatGPT 云端对话',
+        includeChatgpt: 'ChatGPT 云端对话',
+        chatgptProfileDir: 'Chrome 登录档目录',
+        chatgptProfileDirPlaceholder: '留空时用 %USERPROFILE%\\.oracle\\browser-profile，没有就新建',
+        chatgptChromePath: 'chrome.exe 的位置',
+        chatgptChromePathPlaceholder: '留空时用默认安装位置',
+        chatgptOpened: '已在 Chrome 里打开',
+        chatgptViewRecord: '查看完整记录',
+        handoffParserHintChatgpt: '来源是导出的 Markdown，里面有全部消息和报告',
+        chatgptBannerNotLoggedIn: '读取 ChatGPT 云端对话要先登录 ChatGPT。登录只在 AgentWatcher 借用的那个 Chrome 登录档里做，不碰你平时用的浏览器。',
+        chatgptBannerBusy: '有一个 Chrome 窗口正开着这个登录档，读不了。请先把它关掉。',
+        chatgptBannerChromeMissing: '没找到 Chrome。请在设置里填 chrome.exe 的位置。',
+        chatgptBannerApiChanged: 'ChatGPT 没有按预期返回数据。可能改了接口，也可能网络不通，稍后再试。',
+        chatgptBannerOtherAccount: '这条对话不在登录档当前登录的账号下。请在那个 Chrome 登录档里切换账号。',
+        chatgptBannerLoggedIn: '已登录',
+        chatgptActionLogin: '打开登录窗口',
+        chatgptActionRetryBusy: '我关了，再试一次',
+        chatgptActionRetryShort: '再试一次',
+        chatgptActionClose: '帮我关掉',
+        chatgptActionConfirmClose: '确认关闭',
+        chatgptActionSettings: '打开设置',
+        chatgptCloseNone: '没有找到开着这个登录档的 Chrome 窗口',
+        chatgptRecordTitle: '完整记录',
+        chatgptRecordLoading: '正在读取，约 5 秒',
+        chatgptRecordCount: '当前分支 {messages} 条消息，{reports} 份报告',
+        chatgptRecordLeftOut: '另有 {count} 条不在当前分支，没有显示',
+        chatgptRecordOpen: '在 ChatGPT 中打开',
+        chatgptRecordExport: '导出 Markdown',
+        chatgptRecordReload: '再读一次',
+        chatgptRecordExported: '已导出：{path}',
+        chatgptRecordReadFailed: '没有读到完整记录',
+        chatgptBlockUser: '用户',
+        chatgptBlockReply: '回复',
+        chatgptBlockBlocked: '这条被 ChatGPT 的安全审核拦截，正文读不到。',
+        chatgptBlockThought: '思考过程',
+        chatgptBlockCode: '运行了一段 {language}',
+        chatgptBlockOther: '其他内容',
+        chatgptReportPlan: '研究计划',
+        chatgptReportSources: '来源 {count} 条',
+        chatgptPreviewHint: '点开读取完整记录',
         agentTaskTitle: 'AgentTask',
         watcherWindowLabel: 'AgentWatcher 主窗口',
         agentTaskFaceLabel: 'AgentTask 工作区待办',
@@ -11668,6 +11791,9 @@
           includeZcode: savedSettings.includeZcode !== false,
           includeWorkbuddy: savedSettings.includeWorkbuddy !== false,
           includeAntigravity: savedSettings.includeAntigravity !== false,
+          includeChatgpt: savedSettings.includeChatgpt !== false,
+          chatgptProfileDir: typeof savedSettings.chatgptProfileDir === 'string' ? savedSettings.chatgptProfileDir.trim() : defaultSettings.chatgptProfileDir,
+          chatgptChromePath: typeof savedSettings.chatgptChromePath === 'string' ? savedSettings.chatgptChromePath.trim() : defaultSettings.chatgptChromePath,
           includePlayground: savedSettings.includePlayground !== false,
           hideArchived: savedSettings.hideArchived !== false,
           workspacePathBlacklist: Array.isArray(savedSettings.workspacePathBlacklist)
@@ -11705,6 +11831,7 @@
         'includeZcode',
         'includeWorkbuddy',
         'includeAntigravity',
+        'includeChatgpt',
         'includePlayground',
         'hideArchived',
         'workspacePathBlacklist',
@@ -11754,7 +11881,7 @@
     }
 
     function isChildWindow() {
-      return isPreviewWindow || isHandoffWindow || isTodoWindow || isPerformanceWindow || isAnalyticsWindow;
+      return isPreviewWindow || isHandoffWindow || isTodoWindow || isPerformanceWindow || isAnalyticsWindow || isRecordWindow;
     }
 
     function nativeWindowShouldFocus(requested = true) {
@@ -12071,6 +12198,7 @@
         includeZcode: settings.includeZcode,
         includeWorkbuddy: settings.includeWorkbuddy,
         includeAntigravity: settings.includeAntigravity,
+        includeChatgpt: settings.includeChatgpt,
       includePlayground: settings.includePlayground,
         hideArchived: settings.hideArchived,
         activeWindowDays: settings.activeWindowDays,
@@ -12095,6 +12223,9 @@
       includeZcode.checked = settings.includeZcode;
       includeWorkbuddy.checked = settings.includeWorkbuddy;
       includeAntigravity.checked = settings.includeAntigravity;
+      includeChatgpt.checked = settings.includeChatgpt;
+      chatgptProfileDir.value = settings.chatgptProfileDir;
+      chatgptChromePath.value = settings.chatgptChromePath;
       includePlayground.checked = settings.includePlayground;
       hideArchived.checked = settings.hideArchived;
       workspacePathBlacklist.value = settings.workspacePathBlacklist.join('\n');
@@ -12916,11 +13047,11 @@
     function formatScanMetric(scan, counts) {
       const duration = Number.isFinite(Number(scan.durationMs)) ? scan.durationMs + 'ms' : '--';
       const total = Number.isFinite(Number(scan.totalSessions)) ? scan.totalSessions : 0;
-      return duration + ' / ' + total + ' | GH ' + (counts.copilot || 0) + ' GH CLI ' + (counts.copilotCli || 0) + ' C ' + (counts.claude || 0) + ' CX ' + (counts.codex || 0) + ' OC ' + (counts.opencode || 0) + ' ZC ' + (counts.zcode || 0) + ' WB ' + (counts.workbuddy || 0) + ' AG ' + (counts.antigravity || 0);
+      return duration + ' / ' + total + ' | GH ' + (counts.copilot || 0) + ' GH CLI ' + (counts.copilotCli || 0) + ' C ' + (counts.claude || 0) + ' CX ' + (counts.codex || 0) + ' OC ' + (counts.opencode || 0) + ' ZC ' + (counts.zcode || 0) + ' WB ' + (counts.workbuddy || 0) + ' AG ' + (counts.antigravity || 0) + ' CG ' + (counts.chatgpt || 0);
     }
 
     function scanExplainText(scan, counts) {
-      const providers = 'GH ' + (counts.copilot || 0) + ' · GH CLI ' + (counts.copilotCli || 0) + ' · C ' + (counts.claude || 0) + ' · CX ' + (counts.codex || 0) + ' · OC ' + (counts.opencode || 0) + ' · ZC ' + (counts.zcode || 0) + ' · WB ' + (counts.workbuddy || 0) + ' · AG ' + (counts.antigravity || 0);
+      const providers = 'GH ' + (counts.copilot || 0) + ' · GH CLI ' + (counts.copilotCli || 0) + ' · C ' + (counts.claude || 0) + ' · CX ' + (counts.codex || 0) + ' · OC ' + (counts.opencode || 0) + ' · ZC ' + (counts.zcode || 0) + ' · WB ' + (counts.workbuddy || 0) + ' · AG ' + (counts.antigravity || 0) + ' · CG ' + (counts.chatgpt || 0);
       const codexRpc = Number(scan.codexTurnRequests) || 0;
       const codexTurns = Number(scan.codexTurnsReturned) || 0;
       return t('perfScanExplain') + ' ' + providers + (codexRpc ? ' · Codex ' + codexRpc + ' rpc / ' + codexTurns + ' turns' : '');
@@ -13185,6 +13316,9 @@
       if (key === 'antigravity' || key === 'agy' || key === 'antigravity ide') {
         return { provider: 'antigravity', label: 'AG', className: 'agy', nameKey: 'handoffProviderAntigravity' };
       }
+      if (key === 'chatgpt' || key === 'cg' || key === 'chatgpt cloud') {
+        return { provider: 'chatgpt', label: 'CG', className: 'cg', nameKey: 'handoffProviderChatgpt' };
+      }
       if (key === 'claude' || key === 'cl' || key === 'c' || key === 'claude code') {
         return { provider: 'claude', label: 'C', className: 'cl', nameKey: 'handoffProviderClaude' };
       }
@@ -13388,7 +13522,9 @@
                   ? t('handoffParserHintWorkbuddy')
                   : provider === 'antigravity'
                     ? t('handoffParserHintAntigravity')
-                    : t('handoffParserHintUnknown');
+                    : provider === 'chatgpt'
+                      ? t('handoffParserHintChatgpt')
+                      : t('handoffParserHintUnknown');
       return [
         '',
         t('handoffSourceAccessTitle'),
@@ -13611,8 +13747,17 @@
       handoffContextMenu.style.visibility = '';
     }
 
+    // ChatGPT 云端对话的卡片：显示「查看完整记录」，隐藏「打包会话」和「会话分析」。
+    function updateChatGptMenuItems(card) {
+      const isChatGpt = card?.dataset.provider === 'chatgpt';
+      handoffViewRecord.hidden = !isChatGpt;
+      handoffPackageSession.hidden = !!isChatGpt;
+      handoffAnalyze.hidden = !!isChatGpt;
+    }
+
     async function openHandoffMenu(card, x, y) {
       setHandoffSource(card);
+      updateChatGptMenuItems(card);
       handoffOpen.onclick = event => {
         event.preventDefault();
         event.stopPropagation();
@@ -13902,7 +14047,7 @@
     const ANALYTICS_MODEL_COLORS = ['#75beff', '#4ec9b0', '#d7ba7d', '#c586c0', '#ce9178', '#4fb3d8', '#9cdcfe'];
     const ANALYTICS_PROVIDER_LABELS = {
       copilot: 'Copilot Chat', 'copilot-cli': 'Copilot CLI', claude: 'Claude',
-      codex: 'Codex', opencode: 'OpenCode', zcode: 'ZCode', workbuddy: 'WorkBuddy', antigravity: 'Antigravity'
+      codex: 'Codex', opencode: 'OpenCode', zcode: 'ZCode', workbuddy: 'WorkBuddy', antigravity: 'Antigravity', chatgpt: 'ChatGPT'
     };
     let nativeAnalyticsWindow = null;
     let analyticsWindowDesiredVisible = false;
@@ -15928,7 +16073,7 @@ function analyticsRememberSession(normalized) {
     }
 
     function providerFilterItems() {
-      return ['all', 'copilot', 'copilot-cli', 'claude', 'codex', 'opencode', 'zcode', 'workbuddy', 'antigravity'].map(provider => {
+      return ['all', 'copilot', 'copilot-cli', 'claude', 'codex', 'opencode', 'zcode', 'workbuddy', 'antigravity', 'chatgpt'].map(provider => {
         if (provider === 'all') {
           return {
             provider,
@@ -16956,10 +17101,16 @@ function analyticsRememberSession(normalized) {
         return;
       }
 
+      // 云端对话是在 Chrome 里打开的，提示文案另给；登录档和 Chrome 的位置跟着设置走。
+      const isChatGpt = session.provider === 'chatgpt';
       showToast(t('openingAgents'));
       try {
-        await tauriInvoke('open_session', { session });
-        showToast(t('openedAgents'));
+        await tauriInvoke('open_session', {
+          session,
+          chatgptProfileDir: settings.chatgptProfileDir,
+          chatgptChromePath: settings.chatgptChromePath
+        });
+        showToast(t(isChatGpt ? 'chatgptOpened' : 'openedAgents'));
       } catch (error) {
         showToast(String(error));
       }
@@ -18478,7 +18629,10 @@ function analyticsRememberSession(normalized) {
 
       const cardFoot = document.createElement('div');
       cardFoot.className = 'card-foot';
-      const footText = normalizedSession.branch || normalizedSession.workspaceDiscriminator || (normalizedSession.messageCount ? normalizedSession.messageCount + ' msgs' : statusText(status));
+      // 云端对话没有本机目录，界面给不出目录名；那一栏显示状态，不显示「Unknown」。
+      const footText = normalizedSession.branch
+        || (normalizedSession.provider !== 'chatgpt' && normalizedSession.workspaceDiscriminator)
+        || (normalizedSession.messageCount ? normalizedSession.messageCount + ' msgs' : statusText(status));
       appendText(cardFoot, 'span', '', footText);
       card.appendChild(cardFoot);
       card.appendChild(makeExpandBtn());
@@ -19118,6 +19272,9 @@ function analyticsRememberSession(normalized) {
       includeZcode.addEventListener('change', () => updateSetting('includeZcode', includeZcode.checked, { announce: true }));
       includeWorkbuddy.addEventListener('change', () => updateSetting('includeWorkbuddy', includeWorkbuddy.checked, { announce: true }));
       includeAntigravity.addEventListener('change', () => updateSetting('includeAntigravity', includeAntigravity.checked, { announce: true }));
+      includeChatgpt.addEventListener('change', () => updateSetting('includeChatgpt', includeChatgpt.checked, { announce: true }));
+      chatgptProfileDir.addEventListener('change', () => updateSetting('chatgptProfileDir', chatgptProfileDir.value.trim(), { announce: true, refresh: false }));
+      chatgptChromePath.addEventListener('change', () => updateSetting('chatgptChromePath', chatgptChromePath.value.trim(), { announce: true, refresh: false }));
       includePlayground.addEventListener('change', () => updateSetting('includePlayground', includePlayground.checked, { announce: true }));
       hideArchived.addEventListener('change', () => updateSetting('hideArchived', hideArchived.checked, { announce: true }));
       workspacePathBlacklist.addEventListener('change', () => updateSetting(

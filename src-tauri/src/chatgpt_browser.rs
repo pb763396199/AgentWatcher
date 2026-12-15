@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::chatgpt_transcript::Transcript;
+use crate::chatgpt_transcript::{
+    transcript_markdown, transcript_summary, Transcript, TranscriptBlock, TranscriptSummary,
+};
 use crate::{spawn_in_kill_on_close_job, KillOnCloseJob};
 
 /// 标签页的落地页。和接口同域名，网页才会带着登录去请求；选它是因为它比首页轻得多。
@@ -227,10 +229,8 @@ pub fn export_chatgpt_conversation(
     conversation_id: &str,
 ) -> Result<(Transcript, PathBuf), String> {
     let raw = read_chatgpt_conversation(paths, conversation_id).map_err(chatgpt_access_error_text)?;
-    let value: Value = serde_json::from_str(&raw).map_err(|error| format!("ChatGPT 返回的不是 JSON：{error}"))?;
-    let transcript = crate::chatgpt_transcript::parse_conversation(&value)
-        .map_err(|error| format!("ChatGPT 返回的数据认不出：{error}"))?;
-    let markdown = crate::chatgpt_transcript::transcript_markdown(&transcript);
+    let transcript = parse_conversation_text(&raw)?;
+    let markdown = transcript_markdown(&transcript);
     let path = crate::write_handoff_source_markdown(
         "chatgpt",
         conversation_id,
@@ -265,6 +265,98 @@ pub fn chatgpt_access_error_text(error: ChatgptAccessError) -> String {
     }
 }
 
+/// 登录检查的结果，给界面决定横幅显示什么。`state` 取 `logged_in`、`not_logged_in`、
+/// `expired`、`profile_busy`、`chrome_missing`、`other_account`、`api_changed`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatgptLoginStatus {
+    pub state: String,
+    pub message: String,
+}
+
+impl ChatgptLoginStatus {
+    /// 读不了的几种原因各归一个状态名，文字和命令行报的是同一句。
+    pub fn from_result(result: Result<(), ChatgptAccessError>) -> Self {
+        match result {
+            Ok(()) => Self {
+                state: "logged_in".to_string(),
+                message: String::new(),
+            },
+            Err(error) => Self::from_error(error),
+        }
+    }
+
+    pub fn from_error(error: ChatgptAccessError) -> Self {
+        let state = match error {
+            ChatgptAccessError::ChromeMissing => "chrome_missing",
+            ChatgptAccessError::ProfileBusy => "profile_busy",
+            ChatgptAccessError::NotLoggedIn => "not_logged_in",
+            ChatgptAccessError::Expired => "expired",
+            ChatgptAccessError::OtherAccount => "other_account",
+            // 网络不通和接口认不出，界面上给的动作一样：再试一次。
+            ChatgptAccessError::ApiChanged | ChatgptAccessError::Network => "api_changed",
+        };
+        Self {
+            state: state.to_string(),
+            message: chatgpt_access_error_text(error),
+        }
+    }
+
+    /// 数据回来了但认不出。界面按「再试一次」那一档处理。
+    pub fn failed(message: String) -> Self {
+        Self {
+            state: "api_changed".to_string(),
+            message,
+        }
+    }
+}
+
+/// 结束进程的结果：结束掉了几个。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatgptProfileCloseResult {
+    pub closed: usize,
+}
+
+/// 完整记录窗口要的全部内容。正文只在内存里，由界面用事件送给窗口，不落盘。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatgptRecord {
+    pub session_id: String,
+    pub title: String,
+    pub blocks: Vec<TranscriptBlock>,
+    pub markdown: String,
+    pub message_count: u32,
+    pub report_count: u32,
+    pub left_out_count: u32,
+    pub summary: TranscriptSummary,
+    pub read_ms: u64,
+}
+
+impl ChatgptRecord {
+    /// 解析好的记录加上渲染好的 Markdown。`read` 是这次读取花的时间。
+    pub fn new(session_id: String, transcript: Transcript, read: Duration) -> Self {
+        Self {
+            markdown: transcript_markdown(&transcript),
+            summary: transcript_summary(&transcript),
+            message_count: transcript.message_count,
+            report_count: transcript.report_count,
+            left_out_count: transcript.left_out_count,
+            blocks: transcript.blocks,
+            title: transcript.title,
+            session_id,
+            read_ms: read.as_millis() as u64,
+        }
+    }
+}
+
+/// 把接口返回的 JSON 文本解析成记录。
+pub fn parse_conversation_text(raw: &str) -> Result<Transcript, String> {
+    let value: Value = serde_json::from_str(raw).map_err(|error| format!("ChatGPT 返回的不是 JSON：{error}"))?;
+    crate::chatgpt_transcript::parse_conversation(&value)
+        .map_err(|error| format!("ChatGPT 返回的数据认不出：{error}"))
+}
+
 /// 一条进程启动命令行是不是带着 `--user-data-dir=<登录档>`。不分大小写，
 /// 斜杠方向和末尾斜杠不算差异，带引号的路径也算。
 pub fn command_line_uses_profile(command_line: &str, profile_dir: &str) -> bool {
@@ -293,7 +385,9 @@ struct PathInputs<'a> {
     chrome_candidates: Vec<PathBuf>,
 }
 
-fn resolve_chatgpt_paths_with(inputs: PathInputs<'_>) -> Result<ChatgptBrowserPaths, ChatgptAccessError> {
+/// 登录档目录的取法：参数给了就用参数（目录不在就建）；否则 `%USERPROFILE%\.oracle\browser-profile`
+/// 在就用它；都没有就在应用数据目录下建 `chatgpt-profile`。不找 Chrome。
+fn profile_dir_from(inputs: &PathInputs<'_>) -> PathBuf {
     let profile_dir = match non_empty(inputs.profile_dir) {
         Some(profile_dir) => {
             let path = PathBuf::from(profile_dir);
@@ -316,6 +410,25 @@ fn resolve_chatgpt_paths_with(inputs: PathInputs<'_>) -> Result<ChatgptBrowserPa
             })
         }
     };
+    profile_dir
+}
+
+/// 只定登录档目录。界面的「查占用」和「结束进程」用不上 Chrome，
+/// Chrome 装没装不该挡着它们。
+pub fn resolve_chatgpt_profile_dir(profile_dir: Option<&str>) -> Result<PathBuf, ChatgptAccessError> {
+    let user_home = crate::user_home().map(PathBuf::from);
+    let app_data = crate::app_data_root().map(PathBuf::from);
+    Ok(profile_dir_from(&PathInputs {
+        profile_dir,
+        chrome_path: None,
+        user_home: user_home.as_deref(),
+        app_data: app_data.as_deref(),
+        chrome_candidates: Vec::new(),
+    }))
+}
+
+fn resolve_chatgpt_paths_with(inputs: PathInputs<'_>) -> Result<ChatgptBrowserPaths, ChatgptAccessError> {
+    let profile_dir = profile_dir_from(&inputs);
     let chrome_path = match non_empty(inputs.chrome_path) {
         Some(chrome_path) => PathBuf::from(chrome_path),
         None => inputs
@@ -1141,20 +1254,22 @@ mod tests {
 
     #[test]
     fn websocket_read_message_answers_ping() {
-        let pong = Arc::new(Mutex::new((0u8, Vec::new())));
-        let pong_in_server = Arc::clone(&pong);
+        let (sent, received) = std::sync::mpsc::channel();
         let port = spawn_server(move |mut stream| {
             accept_websocket(&mut stream);
             stream.write_all(&frame(0x9, true, b"ping")).expect("ping");
             stream.write_all(&frame(0x1, true, b"ok")).expect("text");
-            *pong_in_server.lock().unwrap() = read_client_frame(&mut stream);
+            // 客户端读完文本就返回了，服务端这时未必读到了 pong，读到再送出来。
+            let _ = sent.send(read_client_frame(&mut stream));
         });
 
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
         crate::websocket_handshake_at(&mut stream, port, "/devtools/page/abc").expect("handshake");
         assert_eq!(websocket_read_message(&mut stream).expect("message"), "ok");
 
-        let (opcode, payload) = pong.lock().unwrap().clone();
+        let (opcode, payload) = received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server reads the pong");
         assert_eq!(opcode, 0xA, "client must answer a ping with a pong");
         assert_eq!(payload, b"ping");
     }
@@ -1256,6 +1371,41 @@ mod tests {
     }
 
     #[test]
+    fn profile_dir_resolves_without_chrome() {
+        // 界面查占用、结束进程只用到登录档目录，Chrome 找不到也不该受影响。
+        struct TempRoot(PathBuf);
+        impl Drop for TempRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = TempRoot(
+            std::env::temp_dir().join(format!("agentwatcher-chatgpt-profile-dir-test-{}", uuid::Uuid::new_v4())),
+        );
+        let home = root.0.join("home");
+        let app_data = root.0.join("appdata");
+        std::fs::create_dir_all(&home).expect("create home");
+        std::fs::create_dir_all(&app_data).expect("create app data");
+
+        let profile_only = |profile_dir: Option<&str>| {
+            profile_dir_from(&PathInputs {
+                profile_dir,
+                chrome_path: None,
+                user_home: Some(home.as_path()),
+                app_data: Some(app_data.as_path()),
+                chrome_candidates: Vec::new(),
+            })
+        };
+
+        assert_eq!(profile_only(None), app_data.join("chatgpt-profile"));
+        assert!(app_data.join("chatgpt-profile").is_dir());
+        let custom = root.0.join("custom-profile");
+        let custom_text = custom.to_string_lossy().into_owned();
+        assert_eq!(profile_only(Some(&custom_text)), custom);
+        assert!(custom.is_dir());
+    }
+
+    #[test]
     fn conversation_id_is_validated() {
         assert!(valid_conversation_id("6b064c8a-e870-83ec-8941-29458d11b5fc"));
         for bad in [
@@ -1308,5 +1458,68 @@ mod tests {
 
         assert!(parse_process_json("").is_err());
         assert!(parse_process_json("不是 JSON").is_err());
+    }
+
+    #[test]
+    fn login_status_names_the_state_for_every_error() {
+        // 已登录：没有提醒文字。
+        let ok = ChatgptLoginStatus::from_result(Ok(()));
+        assert_eq!(ok.state, "logged_in");
+        assert!(ok.message.is_empty());
+
+        let cases = [
+            (ChatgptAccessError::ChromeMissing, "chrome_missing"),
+            (ChatgptAccessError::ProfileBusy, "profile_busy"),
+            (ChatgptAccessError::NotLoggedIn, "not_logged_in"),
+            (ChatgptAccessError::Expired, "expired"),
+            (ChatgptAccessError::OtherAccount, "other_account"),
+            (ChatgptAccessError::ApiChanged, "api_changed"),
+            (ChatgptAccessError::Network, "api_changed"),
+        ];
+        for (error, state) in cases {
+            let status = ChatgptLoginStatus::from_result(Err(error));
+            assert_eq!(status.state, state);
+            // 文字和命令行报的是同一句。
+            assert_eq!(status.message, chatgpt_access_error_text(error), "state {state}");
+        }
+    }
+
+    #[test]
+    fn record_carries_counts_blocks_and_markdown() {
+        let raw = json!({
+            "title": "示例对话",
+            "current_node": "c",
+            "mapping": {
+                "a": { "id": "a", "message": null },
+                "b": { "id": "b", "parent": "a", "message": {
+                    "id": "m1", "author": { "role": "user" },
+                    "content": { "content_type": "text", "parts": ["你好"] },
+                    "create_time": 1792988163
+                } },
+                "c": { "id": "c", "parent": "b", "message": {
+                    "id": "m2", "author": { "role": "assistant" },
+                    "content": { "content_type": "text", "parts": ["在的"] }
+                } }
+            }
+        });
+        let transcript = parse_conversation_text(&raw.to_string()).expect("parses");
+        let record = ChatgptRecord::new("chatgpt:abc".to_string(), transcript, Duration::from_millis(1200));
+
+        assert_eq!(record.session_id, "chatgpt:abc");
+        assert_eq!(record.title, "示例对话");
+        assert_eq!(record.message_count, 2);
+        assert_eq!(record.report_count, 0);
+        assert_eq!(record.left_out_count, 0);
+        assert_eq!(record.blocks.len(), 2);
+        assert!(record.markdown.starts_with("# 示例对话"));
+        assert_eq!(record.summary.last_message, "在的");
+        assert_eq!(record.read_ms, 1200);
+    }
+
+    #[test]
+    fn parse_conversation_text_rejects_bad_payloads() {
+        // 回的是登录页的 HTML，或者是没有消息树的 JSON。
+        assert!(parse_conversation_text("<html>请登录</html>").is_err());
+        assert!(parse_conversation_text("{}").is_err());
     }
 }

@@ -4290,7 +4290,19 @@ fn round_metric(value: f64) -> f64 {
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-fn open_session(session: OpenSessionRequest) -> Result<(), String> {
+fn open_session(
+    session: OpenSessionRequest,
+    // 只有 ChatGPT 云端对话用到：界面设置里的登录档目录和 Chrome 位置。
+    chatgpt_profile_dir: Option<String>,
+    chatgpt_chrome_path: Option<String>,
+) -> Result<(), String> {
+    if clean_option(session.provider.as_deref()) == Some("chatgpt") {
+        return open_chatgpt_session(
+            &session,
+            clean_option(chatgpt_profile_dir.as_deref()),
+            clean_option(chatgpt_chrome_path.as_deref()),
+        );
+    }
     if clean_option(session.provider.as_deref()) == Some("codex") {
         return open_codex_session(&session);
     }
@@ -4440,6 +4452,136 @@ fn chatgpt_paths_from_env(
 fn chatgpt_thread_id_from_session_id(id: &str) -> Option<&str> {
     let thread_id = id.trim().strip_prefix("chatgpt:")?.trim();
     (!thread_id.is_empty()).then_some(thread_id)
+}
+
+// ---------- ChatGPT 云端对话：登录状态与完整记录（界面用） ----------
+
+/// 点卡片：用同一个登录档开 Chrome 打开这条对话。登录档被别的窗口开着时，
+/// Chrome 会把网址交给那个窗口，这里不用管。
+#[cfg(feature = "gui")]
+fn open_chatgpt_session(
+    session: &OpenSessionRequest,
+    profile_dir: Option<&str>,
+    chrome_path: Option<&str>,
+) -> Result<(), String> {
+    let conversation_id = clean_option(session.id.as_deref())
+        .and_then(chatgpt_thread_id_from_session_id)
+        .ok_or_else(|| "Missing ChatGPT conversation id".to_string())?;
+    let paths = chatgpt_browser::resolve_chatgpt_paths(profile_dir, chrome_path)
+        .map_err(chatgpt_browser::chatgpt_access_error_text)?;
+    chatgpt_browser::open_chatgpt_url(
+        &paths,
+        &format!("https://chatgpt.com/c/{conversation_id}"),
+    )
+}
+
+/// 检查登录档里的 ChatGPT 登录还有没有效。会启动一次无窗口的 Chrome，几秒钟。
+/// 读不了时不出错，把原因当结果返回，界面按它显示横幅。
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn check_chatgpt_login(
+    profile_dir: Option<String>,
+    chrome_path: Option<String>,
+) -> Result<chatgpt_browser::ChatgptLoginStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        chatgpt_browser::ChatgptLoginStatus::from_result(
+            chatgpt_browser::resolve_chatgpt_paths(profile_dir.as_deref(), chrome_path.as_deref())
+                .and_then(|paths| chatgpt_browser::check_chatgpt_login(&paths)),
+        )
+    })
+    .await
+    .map_err(|error| format!("Failed to wait for ChatGPT login check: {}", error))
+}
+
+/// 登录档目录下有没有锁文件。界面开着登录窗口时每秒问一次，窗口关掉就重新检查登录。
+#[cfg(feature = "gui")]
+#[tauri::command]
+fn chatgpt_profile_lock_state(profile_dir: Option<String>) -> Result<bool, String> {
+    let profile_dir = chatgpt_browser::resolve_chatgpt_profile_dir(profile_dir.as_deref())
+        .map_err(chatgpt_browser::chatgpt_access_error_text)?;
+    chatgpt_browser::chatgpt_profile_lock_state(&profile_dir.to_string_lossy())
+}
+
+/// 开登录窗口：普通的 Chrome 窗口，停在 ChatGPT 首页。
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn open_chatgpt_login_window(
+    profile_dir: Option<String>,
+    chrome_path: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = chatgpt_browser::resolve_chatgpt_paths(
+            profile_dir.as_deref(),
+            chrome_path.as_deref(),
+        )
+        .map_err(chatgpt_browser::chatgpt_access_error_text)?;
+        chatgpt_browser::open_chatgpt_login_window(&paths)
+    })
+    .await
+    .map_err(|error| format!("Failed to wait for ChatGPT login window: {}", error))?
+}
+
+/// 结束带着这个登录档启动的 Chrome，只碰它们。界面上要点两下确认才调。
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn close_chatgpt_profile_browsers(
+    profile_dir: Option<String>,
+) -> Result<chatgpt_browser::ChatgptProfileCloseResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile_dir = chatgpt_browser::resolve_chatgpt_profile_dir(profile_dir.as_deref())
+            .map_err(chatgpt_browser::chatgpt_access_error_text)?;
+        chatgpt_browser::close_chatgpt_profile_browsers(&profile_dir.to_string_lossy())
+            .map(|closed| chatgpt_browser::ChatgptProfileCloseResult { closed })
+    })
+    .await
+    .map_err(|error| format!("Failed to wait for closing Chrome: {}", error))?
+}
+
+/// 把完整记录窗口里已经拿到的 Markdown 存成接续来源文件，不再读一次。
+#[cfg(feature = "gui")]
+#[tauri::command]
+fn save_chatgpt_record_markdown(id: String, markdown: String) -> Result<String, String> {
+    save_chatgpt_markdown(&id, &markdown).map(|path| path_to_cli_string(&path))
+}
+
+/// 读完整记录：读对话、解析成显示块、顺手生成 Markdown，全在内存里，不落盘。
+/// 读不了时把登录状态当错误返回，界面按它更新横幅。
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn read_chatgpt_record(
+    id: String,
+    profile_dir: Option<String>,
+    chrome_path: Option<String>,
+) -> Result<chatgpt_browser::ChatgptRecord, chatgpt_browser::ChatgptLoginStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let conversation_id = clean_option(Some(id.as_str()))
+            .and_then(chatgpt_thread_id_from_session_id)
+            .ok_or_else(|| {
+                chatgpt_browser::ChatgptLoginStatus::failed("这条对话的编号不对，读不了。".to_string())
+            })?
+            .to_string();
+        let paths = chatgpt_browser::resolve_chatgpt_paths(
+            profile_dir.as_deref(),
+            chrome_path.as_deref(),
+        )
+        .map_err(chatgpt_browser::ChatgptLoginStatus::from_error)?;
+        let raw = chatgpt_browser::read_chatgpt_conversation(&paths, &conversation_id)
+            .map_err(chatgpt_browser::ChatgptLoginStatus::from_error)?;
+        let transcript = chatgpt_browser::parse_conversation_text(&raw)
+            .map_err(chatgpt_browser::ChatgptLoginStatus::failed)?;
+        Ok(chatgpt_browser::ChatgptRecord::new(
+            format!("chatgpt:{conversation_id}"),
+            transcript,
+            started.elapsed(),
+        ))
+    })
+    .await
+    .map_err(|error| {
+        chatgpt_browser::ChatgptLoginStatus::failed(format!(
+            "Failed to wait for ChatGPT record read: {error}"
+        ))
+    })?
 }
 
 // ---------- 会话交接包（跨电脑打包传递） ----------
@@ -6615,7 +6757,13 @@ pub fn run() {
             get_bridge_status,
             install_bridge,
             get_debug_runtime_state,
-            set_window_always_on_top
+            set_window_always_on_top,
+            check_chatgpt_login,
+            chatgpt_profile_lock_state,
+            open_chatgpt_login_window,
+            close_chatgpt_profile_browsers,
+            read_chatgpt_record,
+            save_chatgpt_record_markdown
         ])
         .setup(|app| {
             let show = tauri::menu::MenuItem::with_id(app,"show-main","打开 AgentWatcher",true,None::<&str>)?;
