@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "gui")]
 use tauri::{Emitter, Manager};
 
+pub mod chatgpt_browser;
 pub mod chatgpt_catalog;
 pub mod chatgpt_transcript;
 pub mod orchestration;
@@ -10355,7 +10356,14 @@ impl Drop for CodexWsClient {
     }
 }
 
+/// 给 Codex app-server 用的握手：路径固定是根。
 fn websocket_handshake(stream: &mut TcpStream, port: u16) -> Result<(), String> {
+    websocket_handshake_at(stream, port, "/")
+}
+
+/// 连本机端口上的 WebSocket，路径由调用方给（Chrome 调试端口的标签页和浏览器各是一条路径）。
+/// 应答只看状态行是不是 101。
+fn websocket_handshake_at(stream: &mut TcpStream, port: u16, path: &str) -> Result<(), String> {
     let seed = current_time_ms() ^ (u64::from(std::process::id()) << 16) ^ u64::from(port);
     let mut key_bytes = [0u8; 16];
     key_bytes[..8].copy_from_slice(&seed.to_be_bytes());
@@ -10364,7 +10372,7 @@ fn websocket_handshake(stream: &mut TcpStream, port: u16) -> Result<(), String> 
     key_bytes[14..].copy_from_slice(&(seed as u16).rotate_left(5).to_be_bytes());
     let websocket_key = base64_standard(&key_bytes);
     let request = format!(
-        "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {websocket_key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {websocket_key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
     stream
         .write_all(request.as_bytes())
