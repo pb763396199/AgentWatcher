@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布
+
+- 新增第 9 个会话 provider `chatgpt`（徽标 CG）：接入 ChatGPT 桌面端 Dot 的云端对话。清单来自本机 `~/.codex/sqlite/codex.db` 的 `local_thread_catalog`，只存标题和时间，不联网；正文在 ChatGPT 那边。
+- 完整记录窗口：右键云端对话卡片「查看完整记录」，另开一个带系统边框的窗口显示当前分支上的全部消息——用户与回复原文，思考过程、代码调用折叠，深度研究报告带研究计划与来源清单（只默认展开最后一份报告）。窗口里可在 ChatGPT 中打开、导出 Markdown、再读一次。正文只经事件送进窗口、只在内存里；悬浮预览只放最近读过的摘要和入口。
+- 登录提醒横幅：读云端对话要先登录 ChatGPT。默认借用 `%USERPROFILE%\.oracle\browser-profile` 这个 Chrome 登录档（可在设置里换），不碰平时用的浏览器，不读、不复制登录档里的 Cookie 和令牌。启动后查一次登录；没登录、登录过期、登录档被占、找不到 Chrome、接口变了或网络不通，各有一条常驻提醒和一个动作（打开登录窗口 / 我关了，再试一次 / 帮我关掉 / 打开设置 / 再试一次）。云端对话只读，不往任何对话里发消息。
+- CLI：`session list`、`session show`、`handoff export` 支持 `--provider chatgpt` 和 `chatgpt:<编号>`。清单不带正文；`session show chatgpt:<编号> --content` 与 `handoff export chatgpt:<编号>` 会启动一次无窗口的 Chrome 访问一次 ChatGPT，往 `handoff-sources\chatgpt\` 写一个 Markdown。技能分发文档升 v9。
+- 右键菜单：云端对话卡片显示「查看完整记录」，不给「打包会话」「会话分析」。真实交互测试新增 `npm run test:tauri:flow -- chatgpt-session`。
+- 接续：云端对话可以作为接续来源。点「接续」打开面板时读一次对话、导出成 Markdown，提示词里带文件路径；读不了时面板提示原因，复制和启动不放行，登录后再点一次会重读。
+
 ## v0.1.12 - 2026-11-23
 
 - 【2026-11-30 热修，原地覆盖本 zip】session 卡片右键新增「复制会话 ID」：复制 `provider:自然键` 完整会话 ID 到剪贴板，中英文案齐全（复制会话 ID / 已复制会话 ID），剪贴板失败时 toast 兜底显示完整 ID；右键菜单高度随新增菜单项自适应（160→194）。技能文档升 v8：补上 imagegen 生成图片章节（`imagegen generate` 命令 2026-11-10 就上线，但技能文档任何版本都没记载过，宿主 agent 只能靠 `--help` 自行发现——真实踩坑：一个会话按旧文档绕了两条弯路才找到命令）；同时补齐 `service status/start/stop`、`workflow plugin/restore`、`skill status/print/remove` 等有命令没文档的条目；新增 clap→文档反向契约测试（公开子命令必须写进技能文档，防再腐烂）。README 的 CLI 命令表同步补齐 suggest/imagegen/workflow/service/install-cli。随包 `agentwatcher-cli.exe` 实测内嵌 docVersion 8。

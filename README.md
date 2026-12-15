@@ -9,6 +9,7 @@ AgentWatcher 是一个 Windows 桌面悬浮小工具，目标是像输入法候�
 - ZCode 会话
 - WorkBuddy 桌面会话
 - Antigravity 桌面会话
+- ChatGPT 云端对话（ChatGPT 桌面端 Dot 的对话：清单读本机数据库，正文经用户自己登录的 Chrome 登录档读取）
 - 会话用量展示（实验）：卡片紧凑用量行与悬浮预览「用量」区块，token/轮次/工具/模型/时长随扫描源能力而定，缺项显示 —。
 
 当前发布版本：v0.1.11。仓库使用 Tauri 2 作为桌面应用壳，前端入口 [ui/index.html](ui/index.html) 是唯一 UI 源文件。AgentWatcher 主仓库保持零插件可启动、构建和测试，外部插件通过独立 `*.awplugin` 描述文件发现和启用。
@@ -47,16 +48,17 @@ AgentWatcher 是一个 Windows 桌面悬浮小工具，目标是像输入法候�
 - 接入 ZCode 会话来源（本机 `~/.zcode/cli/db/db.sqlite`）：状态卡片、悬浮预览、接续上下文导出可用；点击跳转暂不实现（ZCode 官方无会话级深链，桌面发行版不含 TUI 运行时，点击返回明确提示）。
 - 接入 WorkBuddy 桌面会话来源（本机 `~/.workbuddy`：`workbuddy.db` 元数据 + `projects` 正文 JSONL）：状态卡片、悬浮预览、用量（token/上下文占用/credits）可用；点击经 `workbuddy://chat/<会话id>` 深链跳回 WorkBuddy 对应会话。playground 会话默认纳入，可在设置里关闭。
 - 接入 Antigravity（Google 智能体开发平台）会话来源（本机 `~/.gemini/antigravity`：`conversation_summaries.db` 清单 + `conversations/<会话id>.db` 正文，protobuf payload 裸解析）：状态卡片、悬浮预览、用量（轮次/工具调用/token 桶）可用；官方无会话级深链，点击返回明确提示，接续导出与打包可用。
+- 接入 ChatGPT 云端对话（本机 `~/.codex/sqlite/codex.db` 的会话目录）：状态卡片、筛选、登录提醒横幅、完整记录窗口（当前分支全部消息与深度研究报告）、悬浮预览摘要、在 Chrome 里打开对话、接续面板导出完整记录当来源文件；只读，不往对话里发消息，不支持会话打包。
 - 扫描上限按 provider 分别计算，避免高数量来源挤掉其他 provider。
 - 支持工作区路径黑名单，默认过滤 `%TEMP%` 下的临时测试会话。
 
 ## 技术方向
 
-使用 Tauri 2 实现轻量桌面壳，前端由 [ui/index.html](ui/index.html) 提供。宿主统一聚合 Copilot、Copilot CLI、Claude Code、Codex、OpenCode、ZCode、WorkBuddy 和 Antigravity 会话；VS Code 内会话通过 Bridge 精确跳转，ZCode 会话支持扫描、预览与接续上下文导出（跳转暂不实现），WorkBuddy 会话经其注册的 `workbuddy://` 协议跳转，外部插件通过描述文件贡献工作流和设置动作。
+使用 Tauri 2 实现轻量桌面壳，前端由 [ui/index.html](ui/index.html) 提供。宿主统一聚合 Copilot、Copilot CLI、Claude Code、Codex、OpenCode、ZCode、WorkBuddy、Antigravity 和 ChatGPT 云端对话；VS Code 内会话通过 Bridge 精确跳转，ZCode 会话支持扫描、预览与接续上下文导出（跳转暂不实现），WorkBuddy 会话经其注册的 `workbuddy://` 协议跳转，外部插件通过描述文件贡献工作流和设置动作。
 
 ## 功能特性
 
-- **实时监控**：自动扫描 Copilot、Copilot CLI、Claude Code、Codex、OpenCode、ZCode、WorkBuddy 和 Antigravity 的 workspace sessions
+- **实时监控**：自动扫描 Copilot、Copilot CLI、Claude Code、Codex、OpenCode、ZCode、WorkBuddy、Antigravity 和 ChatGPT 云端对话的 sessions
 - **状态分类**：按 waiting（待回复）、running（运行中）、idle（闲置）分类显示
 - **一键跳转**：点击卡片直接打开对应的 VS Code session
 - **悬浮预览**：悬停卡片右下角展开按钮显示最近用户输入和 AI 正文摘要，预览窗口可 resize 并记忆尺寸
@@ -67,6 +69,7 @@ AgentWatcher 是一个 Windows 桌面悬浮小工具，目标是像输入法候�
 - **ZCode 会话接入**：读取本机 ZCode 会话库，支持状态、预览和作为接续来源导出上下文（跳转暂不实现）
 - **WorkBuddy 会话接入**：读取本机 WorkBuddy 桌面端数据（SQLite 元数据 + 正文 JSONL），支持状态卡片、悬浮预览、用量展示（token 求和、上下文占用、credits）、深链跳转和会话打包交接，也可作为接续来源（不作接续目标）
 - **Antigravity 会话接入**：读取本机 Antigravity 桌面端数据（SQLite 清单 + conversations 库 protobuf 正文），支持状态卡片、悬浮预览、用量展示（轮次/工具调用/token）、接续来源导出（Markdown）和会话打包交接；官方无会话级深链，点击返回明确提示
+- **ChatGPT 云端对话接入**：读取 ChatGPT 桌面端 Dot 的对话清单，正文要**先登录 ChatGPT**——AgentWatcher 不碰你平时用的浏览器，只借一个 Chrome 登录档（默认 `%USERPROFILE%\.oracle\browser-profile`，可在设置里换目录或指定 `chrome.exe` 的位置）。没登录、登录过期、登录档被占、找不到 Chrome、接口变了或网络不通，界面上各有一条常驻提醒和一个能点的动作。右键「查看完整记录」另开窗口看当前分支的全部消息和深度研究报告，可导出 Markdown；点卡片在 Chrome 里打开这条对话；只读，不往对话里发消息
 - **AI 命令行**：随发布包附带 `agentwatcher-cli.exe`，AI 助手和终端用户不启动 GUI 即可查询会话、用量并导出接续上下文，输出机器可解析的 JSON 信封（详见下文「AI 命令行」一节）
 - **独立 Copilot CLI provider**：独立筛选、配额和标识，不与 VS Code Copilot 合并
 - **VS Code 连接组件**：首次启动自动安装连接组件，实现精确 session 跳转、handoff 路由和 ack 成功确认
@@ -141,9 +144,9 @@ npm run dev:ui
 | 命令 | 做什么 |
 | --- | --- |
 | `agentwatcher-cli session list [--provider <名>...] [--status waiting\|running\|idle] [--workspace <路径>] [--limit <n>] [--active-days <n>] [--include-archived] [--exclude-playground] [--no-cache]` | 列出会话元数据：状态、标题、工作区、provider、时间、用量。筛选参数与 GUI 设置一致；`--exclude-playground` 排除 WorkBuddy playground 会话（默认纳入）；`--active-days 0` 全历史（配合 `--include-archived` 连归档一起列） |
-| `agentwatcher-cli session show <id> [--content]` | 查看单个会话详情（同悬浮预览级）；`--content` 才带正文内容 |
+| `agentwatcher-cli session show <id> [--content]` | 查看单个会话详情（同悬浮预览级）；`--content` 才带正文内容。ChatGPT 云端对话（`chatgpt:<编号>`）的 `--content` 会启动一次无窗口的 Chrome 联网读取，给导出的 Markdown 路径 |
 | `agentwatcher-cli session usage <id>` | 查看用量明细：token、上下文、轮次、工具调用、模型、成本、topTools |
-| `agentwatcher-cli handoff export <id>` | 导出源会话上下文 Markdown，落盘位置与 GUI 接续面板一致 |
+| `agentwatcher-cli handoff export <id>` | 导出源会话上下文 Markdown，落盘位置与 GUI 接续面板一致；ChatGPT 云端对话同样会联网读取 |
 | `agentwatcher-cli suggest prompt <id>` | 只组装建议上下文与提示词，不调模型、不写盘，用来核对建议依据 |
 | `agentwatcher-cli suggest generate <id> [--avoid <上一条>] [--model <模型名>] [--effort <档>] [--timeout <秒>] [--engine auto\|sample\|exec] [--via session\|codex] [--session-path <路径>]` | 真实调该会话所属 agent 的模型生成一条建议回复（≤120 字）；`--via codex` 跨引擎用 Codex 生成。会产生 token 用量 |
 | `agentwatcher-cli imagegen generate <提示词> [--out <路径>] [--timeout <秒>]` | 经 Codex 内置 image_gen 工具生成一张图片，所有 agent 通用、无需 `OPENAI_API_KEY`；生图模型由 Codex 云端自动选择（无 `--model`）。`--out` 缺省落系统临时目录 `AgentWatcher\imagegen\`。会产生编排 token 用量 |
@@ -300,6 +303,13 @@ AgentWatcher 使用自带的 VS Code 连接组件实现精确 session 跳转和 
 - 通过 Codex app-server 获取当前桌面会话摘要与状态，并按会话时间与活跃度接入统一状态模型。
 - Codex 会话在主列表与 AgentTask 流程中与 Copilot/Claude 表现一致：支持筛选、跳转与 handoff 流程对齐。
 
+### ChatGPT 云端对话
+
+- 清单在 `~/.codex/sqlite/codex.db` 的 `local_thread_catalog` 表，只存标题和时间，不联网。
+- 正文在 ChatGPT 那边：用户点「查看完整记录」时，用一个登录了 ChatGPT 的 Chrome 登录档无窗口启动 Chrome 读一次，约 5 秒；不在后台定时读。
+- 不读、不复制登录档里的 Cookie 和令牌，不往任何对话里发消息；界面和命令行输出里不带账号标识。
+- 接续：右键卡片点「接续」时读一次对话，导出成 Markdown 当来源文件，提示词里带文件路径。面板照常打开，读完才带上路径。读不了（没登录、登录档被占、网络不通）时面板提示原因，复制和启动不放行；登录以后在面板里再点一次会重读。
+
 ### Session Preview
 
 - 卡片本身点击仍然用于跳转 session；右下角展开按钮只负责预览。
@@ -320,6 +330,7 @@ AgentWatcher 使用自带的 VS Code 连接组件实现精确 session 跳转和 
 - **Copilot sessions** / **Copilot CLI sessions** / **Claude sessions**：是否包含对应 provider 的 sessions
 - **Codex sessions**：是否包含 Codex 会话来源
 - **OpenCode sessions**：是否包含 OpenCode 会话来源
+- **ChatGPT 云端对话**：是否包含 ChatGPT 云端对话；**Chrome 登录档目录**、**chrome.exe 的位置**留空时用默认值
 - **Workspace path blacklist**：每行一个目录；默认 `%TEMP%`，命中目录及子目录的会话不参与展示和统计
 
 ## 架构说明
