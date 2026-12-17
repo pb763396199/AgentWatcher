@@ -4290,18 +4290,11 @@ fn round_metric(value: f64) -> f64 {
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-fn open_session(
-    session: OpenSessionRequest,
-    // 只有 ChatGPT 云端对话用到：界面设置里的登录档目录和 Chrome 位置。
-    chatgpt_profile_dir: Option<String>,
-    chatgpt_chrome_path: Option<String>,
-) -> Result<(), String> {
+fn open_session(session: OpenSessionRequest) -> Result<(), String> {
+    // 云端对话不在这里打开：开它的窗口要等后台读完，可能几秒。这是同步命令，跑在主线程上，
+    // 在这里等会卡住界面。界面走后台线程的 open_chatgpt_conversation。
     if clean_option(session.provider.as_deref()) == Some("chatgpt") {
-        return open_chatgpt_session(
-            &session,
-            clean_option(chatgpt_profile_dir.as_deref()),
-            clean_option(chatgpt_chrome_path.as_deref()),
-        );
+        return Err("ChatGPT cloud conversations are opened by open_chatgpt_conversation.".to_string());
     }
     if clean_option(session.provider.as_deref()) == Some("codex") {
         return open_codex_session(&session);
@@ -4504,7 +4497,27 @@ fn chatgpt_thread_id_from_session_id(id: &str) -> Option<&str> {
 
 // ---------- ChatGPT 云端对话：登录状态与完整记录（界面用） ----------
 
-/// 点卡片：用同一个登录档开 Chrome 打开这条对话。登录档被别的窗口开着时，
+/// 点卡片、点「在 ChatGPT 中打开」：用同一个登录档开 Chrome 打开这条对话。
+/// 后台正在读的时候要等它读完，可能几秒，所以放在后台线程，不挡界面。
+#[cfg(feature = "gui")]
+#[tauri::command]
+async fn open_chatgpt_conversation(
+    session: OpenSessionRequest,
+    profile_dir: Option<String>,
+    chrome_path: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_chatgpt_session(
+            &session,
+            clean_option(profile_dir.as_deref()),
+            clean_option(chrome_path.as_deref()),
+        )
+    })
+    .await
+    .map_err(|error| format!("Failed to wait for opening the ChatGPT conversation: {}", error))?
+}
+
+/// 用同一个登录档开一个普通 Chrome 窗口打开这条对话。登录档被别的窗口开着时，
 /// Chrome 会把网址交给那个窗口，这里不用管。
 #[cfg(feature = "gui")]
 fn open_chatgpt_session(
@@ -6809,6 +6822,7 @@ pub fn run() {
             check_chatgpt_login,
             chatgpt_profile_lock_state,
             open_chatgpt_login_window,
+            open_chatgpt_conversation,
             close_chatgpt_profile_browsers,
             read_chatgpt_record,
             save_chatgpt_record_markdown
@@ -20854,6 +20868,21 @@ mod tests {
         // 编号不带 chatgpt: 前缀，或者没有正文，都不落盘。
         assert!(save_chatgpt_markdown("codex:abc", markdown).is_err());
         assert!(save_chatgpt_markdown(&id, "   ").is_err());
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn open_session_refuses_cloud_conversations() {
+        // 开云端对话的窗口要等后台读完，可能几秒。open_session 是同步命令，跑在主线程上，
+        // 在它里面等就卡住界面，所以这里明确拒绝，界面走后台线程的 open_chatgpt_conversation。
+        let request = OpenSessionRequest {
+            id: Some("chatgpt:00000000-0000-4000-8000-000000000000".to_string()),
+            provider: Some("chatgpt".to_string()),
+            workspace_path: None,
+            session_resource: None,
+        };
+        let error = open_session(request).expect_err("cloud conversations have their own command");
+        assert!(error.contains("open_chatgpt_conversation"), "error: {error}");
     }
 
     #[test]

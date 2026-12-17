@@ -1,0 +1,9 @@
+{"record":"span","phase":"调查","started_at":"2026-12-14T04:26:00Z","ended_at":"2026-12-14T05:16:21Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
+{"record":"span","phase":"调查","started_at":"2026-12-14T08:03:00Z","ended_at":"2026-12-14T08:44:00Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
+{"record":"span","phase":"调查","started_at":"2026-12-14T08:54:00Z","ended_at":"2026-12-14T09:08:00Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
+{"record":"span","phase":"调查","started_at":"2026-12-14T09:33:00Z","ended_at":"2026-12-14T10:05:00Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
+{"record":"span","phase":"设计","started_at":"2026-12-14T10:10:00Z","ended_at":"2026-12-14T10:40:00Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
+{"record":"span","phase":"计划","started_at":"2026-12-14T11:02:00Z","ended_at":"2026-12-14T11:36:00Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
+{"record":"span","phase":"implement","started_at":"2026-12-14T11:30:00Z","ended_at":"2026-12-15T02:20:41Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
+{"record":"span","phase":"implement","started_at":"2026-12-15T02:20:42Z","ended_at":"2026-12-15T05:47:09Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
+{"record":"span","phase":"verify","started_at":"2026-12-15T05:47:10Z","ended_at":"2026-12-15T05:57:00Z","input_tokens":0,"output_tokens":0,"cache_creation_tokens":0,"cache_read_tokens":0,"collector_version":"awf-0.1.0"}
