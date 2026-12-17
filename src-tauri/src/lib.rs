@@ -16149,9 +16149,9 @@ impl ZcodeAppserverClient {
 /// 经 app-server 通道把一条消息发进会话并确认回合启动。
 fn zcode_appserver_send(session_key: &str, content: &str) -> Result<(), String> {
     let mut client = ZcodeAppserverClient::spawn_client()?;
-    // 让服务器重读磁盘上的 provider 注册表：账号级 Provider（account:…）
-    // 不刷会报 provider_not_found（实测）。
-    let _ = client.request("provider/refreshRegistry", json!({}), std::time::Duration::from_secs(10));
+    // 账号 Provider 是 app-server 启动后异步装载的（实测立即发送报
+    // provider_not_found，等两秒就通），spawn 后先等一拍。
+    std::thread::sleep(std::time::Duration::from_secs(2));
     client.request(
         "session/resume",
         json!({ "sessionId": session_key }),
@@ -16238,9 +16238,15 @@ fn zcode_session_model_selection(session_key: &str) -> Option<Value> {
             },
         )
         .ok()?;
-    // 账号级 Provider 以凭据库的当前值为准：会话里存的可能是旧套餐的 id
-    // （实测 individual 换 team 后旧 id 报 provider_not_found）。
-    let provider_id = zcode_active_account_provider().unwrap_or(provider_id);
+    // 账号级 Provider：优先确认会话存的 id 在凭据库里有键（CLI 登录注册过的）；
+    // 没有则退到凭据库里任一可用的账号 Provider（套餐切换场景）。
+    let provider_id = {
+        let stored = provider_id.clone();
+        match zcode_account_provider_available(&stored) {
+            true => stored,
+            false => zcode_active_account_provider().unwrap_or(stored),
+        }
+    };
     // claude 系模型不带 reasoningLevel 会报 invalid_model_request（实测），
     // model_usage 的 variant 列就是该会话实际使用的推理档，原样回显。
     let mut selection = json!({ "providerId": provider_id, "modelId": model_id });
@@ -16250,19 +16256,40 @@ fn zcode_session_model_selection(session_key: &str) -> Option<Value> {
     Some(selection)
 }
 
+/// 会话存的账号 Provider 在凭据库里有没有对应键（只查键名）。
+fn zcode_account_provider_available(provider_id: &str) -> bool {
+    let Some(credentials) = zcode_credentials_keys() else {
+        return false;
+    };
+    credentials
+        .iter()
+        .any(|key| key.starts_with("account-provider:") && key.contains(provider_id))
+}
+
 /// 从 ~/.zcode/v2/credentials.json 的扁平键里取当前账号级 Provider id。
-/// 只读键名不读值，不碰凭据内容。
+/// 只读键名不读值，不碰凭据内容。兼容两种键格式：
+/// 旧 account-provider:coding-plan:account:<kind>:… 与新 account-provider:account:<kind>:…
 fn zcode_active_account_provider() -> Option<String> {
+    let keys = zcode_credentials_keys()?;
+    // 优先新格式（CLI login 写入的），再回退旧格式。
+    for prefix in ["account-provider:account:", "account-provider:coding-plan:account:"] {
+        let key = keys.iter().find(|key| key.starts_with(prefix))?;
+        let parts: Vec<&str> = key.split(':').collect();
+        // 两种格式里 Provider 种类都在第 4 段（index 3）
+        if let Some(kind) = parts.get(3) {
+            return Some(format!("account:{kind}"));
+        }
+    }
+    None
+}
+
+fn zcode_credentials_keys() -> Option<Vec<String>> {
     let credentials = std::env::home_dir()
         .map(|home| home.join(".zcode").join("v2").join("credentials.json"))?;
     let text = std::fs::read_to_string(credentials).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let keys = value.as_object()?;
-    let key = keys.keys().find(|key| key.starts_with("account-provider:coding-plan:account:"))?;
-    // 形如 account-provider:coding-plan:account:bigmodel-team-coding-plan:account:…:api-key
-    let parts: Vec<&str> = key.split(':').collect();
-    let provider_kind = parts.get(3)?;
-    Some(format!("account:{provider_kind}"))
+    Some(keys.keys().cloned().collect())
 }
 
 #[cfg(test)]
