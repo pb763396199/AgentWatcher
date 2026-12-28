@@ -1,12 +1,20 @@
 // 命令编排层：解析好的参数 -> 复用 agentwatcher_lib 的扫描/用量/导出 -> 输出。
 
+use crate::cli::ChromeTargetArgs;
 use crate::output;
+use agentwatcher_lib::web_gemini::{
+    bridge as web_gemini_bridge, web_gemini_ask, web_gemini_pack_dir, web_gemini_status,
+    ChromeChannel, ChromeTargetOptions, PackDirOptions, WebGeminiAskRequest, WebGeminiMode,
+    WebGeminiModel, WebGeminiThink,
+};
 use agentwatcher_lib::{
     codex_session_key, generate_suggestion_for_session_with, lookup_session_full_history,
     prepare_handoff_source_context_blocking, scan_sessions_blocking, session_usage_detail,
     suggestion_prompt_preview, AgentSession, CodexImagegenError, HandoffSourceContextRequest,
     ScanOptions, SuggestionEngine, SuggestionEngineOptions, SuggestionVia,
 };
+use std::io::Read;
+use std::path::PathBuf;
 
 /// 列表只暴露卡片级元数据；最后输入/输出等预览文本一律不进 list。
 const LIST_KEYS: &[&str] = &[
@@ -597,6 +605,261 @@ pub fn suggest_prompt(id: &str) {
             output::finish_success("suggest prompt", data, Some(human));
         }
         Err(message) => output::finish_failure("suggest prompt", "preview_failed", message),
+    }
+}
+
+pub struct GeminiAskCliArgs {
+    pub prompt: Option<String>,
+    pub prompt_file: Option<String>,
+    pub files: Vec<String>,
+    pub dir: Option<String>,
+    pub model: String,
+    pub think: Option<String>,
+    pub mode: String,
+    pub temporary: bool,
+    pub conversation: Option<String>,
+    pub out: Option<String>,
+    pub stdout_content: bool,
+    pub timeout: Option<u64>,
+    pub stall_timeout: Option<u64>,
+    pub keep_tab: bool,
+    pub allow_secrets: bool,
+    pub chrome: ChromeTargetArgs,
+}
+
+fn build_chrome_target(command: &str, args: &ChromeTargetArgs) -> ChromeTargetOptions {
+    let parsed_channel = match args.channel.as_deref() {
+        Some(raw) => match ChromeChannel::parse(raw) {
+            Ok(ch) => Some(ch),
+            Err(err) => output::finish_failure(command, err.code(), err.message()),
+        },
+        None => None,
+    };
+    ChromeTargetOptions {
+        ws_endpoint: args.ws_endpoint.clone(),
+        browser_url: args.browser_url.clone(),
+        user_data_dir: args.user_data_dir.clone(),
+        channel: parsed_channel,
+    }
+}
+
+pub fn gemini_connect(timeout: Option<u64>, chrome: &ChromeTargetArgs) {
+    let target = build_chrome_target("gemini connect", chrome);
+    match web_gemini_bridge::connect_bridge(&target, timeout) {
+        Ok(res) => {
+            let human = format!(
+                "Chrome 桥接已就绪（pid={}，端口 {}，{}，{}，已检测 {} 个 Gemini 标签页）\n",
+                res.pid,
+                res.port,
+                if res.already_running {
+                    "复用现有连接"
+                } else {
+                    "新建常驻连接"
+                },
+                res.chrome_version.as_deref().unwrap_or("unknown"),
+                res.gemini_tab_count
+            );
+            let data = serde_json::to_value(&res).expect("connect result serializes");
+            output::finish_success("gemini connect", data, Some(human));
+        }
+        Err(err) => output::finish_failure("gemini connect", err.code(), err.message()),
+    }
+}
+
+pub fn gemini_disconnect() {
+    match web_gemini_bridge::disconnect_bridge() {
+        Ok(res) => {
+            let human = if res.was_running {
+                format!(
+                    "已断开 Chrome 常驻桥接（pid={}）\n",
+                    res.pid.map(|p| p.to_string()).unwrap_or_default()
+                )
+            } else {
+                "Chrome 常驻桥接未在运行\n".to_string()
+            };
+            let data = serde_json::to_value(&res).expect("disconnect result serializes");
+            output::finish_success("gemini disconnect", data, Some(human));
+        }
+        Err(err) => output::finish_failure("gemini disconnect", err.code(), err.message()),
+    }
+}
+
+pub fn gemini_bridge_daemon(
+    ready_file: Option<&str>,
+    timeout: Option<u64>,
+    chrome: &ChromeTargetArgs,
+) {
+    let target = build_chrome_target("gemini bridge", chrome);
+    let ready = ready_file.map(PathBuf::from);
+    if web_gemini_bridge::run_bridge_daemon(&target, ready.as_deref(), timeout).is_err() {
+        std::process::exit(1);
+    }
+}
+
+pub fn gemini_status(chrome: &ChromeTargetArgs) {
+    let target = build_chrome_target("gemini status", chrome);
+    match web_gemini_status(&target) {
+        Ok(status) => {
+            let mut human = format!(
+                "Chrome 已连通（{}，{}），检测到 {} 个 Gemini 标签页\n",
+                status.chrome_version.as_deref().unwrap_or("unknown"),
+                status.endpoint_source,
+                status.gemini_tabs.len()
+            );
+            for tab in &status.gemini_tabs {
+                human.push_str(&format!(
+                    "- [{}] {} | loggedIn={} | generating={} | {}\n",
+                    tab.model_label.as_deref().unwrap_or("-"),
+                    tab.url,
+                    tab.logged_in,
+                    tab.is_generating,
+                    tab.title
+                ));
+            }
+            let data = serde_json::to_value(&status).expect("status serializes");
+            output::finish_success("gemini status", data, Some(human));
+        }
+        Err(err) => output::finish_failure("gemini status", err.code(), err.message()),
+    }
+}
+
+pub fn gemini_pack(
+    dir: &str,
+    out_dir: Option<&str>,
+    max_mb: Option<usize>,
+    allow_secrets: bool,
+) {
+    let max_volume_bytes = max_mb.map(|mb| mb.saturating_mul(1024 * 1024));
+    match web_gemini_pack_dir(&PackDirOptions {
+        dir: PathBuf::from(dir),
+        out_dir: out_dir.map(PathBuf::from),
+        max_volume_bytes,
+        allow_secrets,
+    }) {
+        Ok(packed) => {
+            let mut human = format!(
+                "已打包 {}（方式 {}，{} 个源码文件，跳过 {} 个，共 {} 字节 → {} 个分卷）\n",
+                packed.root_dir.display(),
+                packed.source_mode,
+                packed.included_files,
+                packed.skipped_files,
+                packed.total_bundle_bytes,
+                packed.bundle_paths.len()
+            );
+            for path in &packed.bundle_paths {
+                human.push_str(&format!("- {}\n", path.display()));
+            }
+            let data = serde_json::to_value(&packed).expect("pack result serializes");
+            output::finish_success("gemini pack", data, Some(human));
+        }
+        Err(err) => output::finish_failure("gemini pack", err.code(), err.message()),
+    }
+}
+
+pub fn gemini_ask(args: GeminiAskCliArgs) {
+    let prompt_text = match (args.prompt.as_deref(), args.prompt_file.as_deref()) {
+        (Some(_), Some(_)) => output::finish_failure(
+            "gemini ask",
+            "invalid_argument",
+            "位置参数 prompt 与 --prompt-file 不能同时提供，请二选一".to_string(),
+        ),
+        (Some(inline), None) => inline.to_string(),
+        (None, Some("-")) => {
+            let mut buf = String::new();
+            if let Err(err) = std::io::stdin().read_to_string(&mut buf) {
+                output::finish_failure(
+                    "gemini ask",
+                    "io_error",
+                    format!("从 stdin 读取提示词失败：{err}"),
+                );
+            }
+            buf
+        }
+        (None, Some(path)) => match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) => output::finish_failure(
+                "gemini ask",
+                "invalid_argument",
+                format!("读取 --prompt-file ({path}) 失败：{err}"),
+            ),
+        },
+        (None, None) => output::finish_failure(
+            "gemini ask",
+            "invalid_argument",
+            "缺少提示词：请传入位置参数 prompt 或指定 --prompt-file <路径或->".to_string(),
+        ),
+    };
+
+    if prompt_text.trim().is_empty() {
+        output::finish_failure(
+            "gemini ask",
+            "invalid_argument",
+            "提示词为空：请提供非空提示词".to_string(),
+        );
+    }
+
+    let model = match WebGeminiModel::parse(&args.model) {
+        Ok(m) => m,
+        Err(err) => output::finish_failure("gemini ask", err.code(), err.message()),
+    };
+    let think = match args.think.as_deref() {
+        Some(raw) => match WebGeminiThink::parse(raw) {
+            Ok(t) => Some(t),
+            Err(err) => output::finish_failure("gemini ask", err.code(), err.message()),
+        },
+        None => None,
+    };
+    let mode = match WebGeminiMode::parse(&args.mode) {
+        Ok(m) => m,
+        Err(err) => output::finish_failure("gemini ask", err.code(), err.message()),
+    };
+    let chrome = build_chrome_target("gemini ask", &args.chrome);
+
+    let request = WebGeminiAskRequest {
+        prompt: prompt_text,
+        files: args.files.into_iter().map(PathBuf::from).collect(),
+        dir: args.dir.map(PathBuf::from),
+        model,
+        think,
+        mode,
+        temporary: args.temporary,
+        conversation: args.conversation,
+        out: args.out.map(PathBuf::from),
+        timeout_secs: args.timeout,
+        stall_timeout_secs: args.stall_timeout,
+        keep_tab: args.keep_tab,
+        allow_secrets: args.allow_secrets,
+        chrome,
+    };
+
+    match web_gemini_ask(&request, args.stdout_content) {
+        Ok(result) => {
+            let mut human = format!(
+                "已落盘：{}（{} 字 / {} 行，耗时 {} ms，抓取 {}）\n对话链接：{}\n",
+                result.output_path.display(),
+                result.char_count,
+                result.line_count,
+                result.elapsed_ms,
+                result.capture_method,
+                result.conversation_url
+            );
+            if !result.headings.is_empty() {
+                human.push_str("目录摘要：\n");
+                for h in &result.headings {
+                    human.push_str(&format!("- {h}\n"));
+                }
+            }
+            if let Some(content) = &result.content {
+                human.push_str("\n---\n");
+                human.push_str(content);
+                if !content.ends_with('\n') {
+                    human.push('\n');
+                }
+            }
+            let data = serde_json::to_value(&result).expect("ask result serializes");
+            output::finish_success("gemini ask", data, Some(human));
+        }
+        Err(err) => output::finish_failure("gemini ask", err.code(), err.message()),
     }
 }
 

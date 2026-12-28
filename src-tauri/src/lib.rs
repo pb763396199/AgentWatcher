@@ -27,6 +27,7 @@ use tauri::{Emitter, Manager};
 pub mod orchestration;
 pub mod plugin_catalog;
 pub mod plugin_state;
+pub mod web_gemini;
 pub mod workflow;
 
 // GUI 的工作流总控入口已按用户决策移除（2026-11-16：本阶段以 CLI 跑通闭环为主线，

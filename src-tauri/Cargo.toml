@@ -43,6 +43,7 @@ ruzstd = "0.9.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "url"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

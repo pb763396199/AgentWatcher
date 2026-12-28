@@ -8,7 +8,8 @@ mod workflow_commands;
 
 use clap::Parser;
 use cli::{
-    Cli, Commands, HandoffAction, ImagegenAction, SessionAction, SkillAction, SuggestAction,
+    Cli, Commands, GeminiAction, HandoffAction, ImagegenAction, SessionAction, SkillAction,
+    SuggestAction,
 };
 
 fn main() {
@@ -93,6 +94,57 @@ fn main() {
             ImagegenAction::Generate { prompt, out, timeout } => {
                 commands::imagegen_generate(&prompt, out.as_deref(), timeout)
             }
+        },
+        Commands::Gemini { action } => match action {
+            GeminiAction::Connect { timeout, chrome } => commands::gemini_connect(timeout, &chrome),
+            GeminiAction::Disconnect => commands::gemini_disconnect(),
+            GeminiAction::Bridge {
+                ready_file,
+                timeout,
+                chrome,
+            } => commands::gemini_bridge_daemon(ready_file.as_deref(), timeout, &chrome),
+            GeminiAction::Status { chrome } => commands::gemini_status(&chrome),
+            GeminiAction::Pack {
+                dir,
+                out_dir,
+                max_mb,
+                allow_secrets,
+            } => commands::gemini_pack(&dir, out_dir.as_deref(), max_mb, allow_secrets),
+            GeminiAction::Ask {
+                prompt,
+                prompt_file,
+                file,
+                dir,
+                model,
+                think,
+                mode,
+                temporary,
+                conversation,
+                out,
+                stdout_content,
+                timeout,
+                stall_timeout,
+                keep_tab,
+                allow_secrets,
+                chrome,
+            } => commands::gemini_ask(commands::GeminiAskCliArgs {
+                prompt,
+                prompt_file,
+                files: file,
+                dir,
+                model,
+                think,
+                mode,
+                temporary,
+                conversation,
+                out,
+                stdout_content,
+                timeout,
+                stall_timeout,
+                keep_tab,
+                allow_secrets,
+                chrome,
+            }),
         },
     }
 }

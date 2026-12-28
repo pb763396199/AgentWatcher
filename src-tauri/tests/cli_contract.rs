@@ -370,3 +370,77 @@ fn json_session_list_exclude_playground_keeps_envelope() {
     assert_eq!(envelope["ok"], true);
     assert!(envelope["data"]["sessions"].is_array());
 }
+
+#[test]
+fn json_gemini_ask_empty_prompt_fails_in_envelope() {
+    let (envelope, stderr, code) = run_cli(&["--format", "json", "gemini", "ask", "   "]);
+    assert_eq!(code, Some(1), "empty prompt must exit 1");
+    assert_eq!(envelope["command"], "gemini ask");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "invalid_argument");
+    assert!(envelope["data"].is_null());
+    assert!(stderr.is_empty(), "json mode keeps stderr clean: {stderr}");
+}
+
+#[test]
+fn json_gemini_pack_blocks_secrets_and_allows_override() {
+    let base = std::env::temp_dir().join(format!("awc-gemini-pack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let src_dir = base.join("src");
+    let out_dir = base.join("out");
+    std::fs::create_dir_all(&src_dir).expect("create fixture dir");
+    std::fs::write(src_dir.join("lib.rs"), "pub fn ok() -> i32 { 42 }\n").expect("write rs");
+    let fake_key = format!("KEY={}{}\n", "ghp_", "0123456789abcdef0123456789abcdef0123");
+    std::fs::write(src_dir.join(".env"), fake_key).expect("write fake secret");
+
+    let src_arg = src_dir.to_string_lossy().into_owned();
+    let out_arg = out_dir.to_string_lossy().into_owned();
+
+    // 默认拦截疑似凭据
+    let (envelope, _stderr, code) = run_cli(&["--format", "json", "gemini", "pack", "--dir", &src_arg]);
+    assert_eq!(code, Some(1), "secret hit must block by default");
+    assert_eq!(envelope["command"], "gemini pack");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "secrets_detected");
+
+    // 显式 --allow-secrets 后成功打包落盘
+    let (envelope, _stderr, code) = run_cli(&[
+        "--format",
+        "json",
+        "gemini",
+        "pack",
+        "--dir",
+        &src_arg,
+        "--out-dir",
+        &out_arg,
+        "--allow-secrets",
+    ]);
+    assert_eq!(code, Some(0), "allow-secrets pack must succeed");
+    assert_eq!(envelope["command"], "gemini pack");
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["data"]["includedFiles"], 2);
+    let bundles = envelope["data"]["bundlePaths"]
+        .as_array()
+        .expect("bundlePaths is an array");
+    assert_eq!(bundles.len(), 1);
+    let bundle_path = std::path::PathBuf::from(bundles[0].as_str().unwrap());
+    assert!(bundle_path.is_file(), "bundle file exists on disk");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn json_gemini_status_unreachable_browser_url_fails_in_envelope() {
+    let (envelope, _stderr, code) = run_cli(&[
+        "--format",
+        "json",
+        "gemini",
+        "status",
+        "--browser-url",
+        "http://127.0.0.1:1",
+    ]);
+    assert_eq!(code, Some(1), "unreachable port must exit 1");
+    assert_eq!(envelope["command"], "gemini status");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "chrome_unavailable");
+}

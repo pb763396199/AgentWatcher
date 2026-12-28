@@ -4,6 +4,7 @@
 //   handoff  写临时目录（导出交接文件）
 //   suggest  调外部模型、产生用量（计费类别，宿主可单独收紧授权）
 //   imagegen 调外部模型生图、产生用量（与 suggest 同级计费类别）
+//   gemini   经本机 Chrome CDP 驱动网页端 Gemini，零拷贝传源码与落盘、消耗网页端独立额度
 //   skill    写宿主技能目录（技能分发）
 // 同一动词在不同组里保持同一语义。
 
@@ -76,6 +77,120 @@ pub enum Commands {
     Imagegen {
         #[command(subcommand)]
         action: ImagegenAction,
+    },
+    /// 经本机已登录 Chrome 驱动 Gemini 网页端（零双倍 Token 传文件与落盘；所有 agent 通用）
+    Gemini {
+        #[command(subcommand)]
+        action: GeminiAction,
+    },
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct ChromeTargetArgs {
+    /// 显式指定 Chrome DevTools WebSocket 端点（覆盖自动发现与环境变量）
+    #[arg(long = "ws-endpoint")]
+    pub ws_endpoint: Option<String>,
+    /// 显式指定本机 Chrome 调试地址（如 http://127.0.0.1:9222）
+    #[arg(long = "browser-url")]
+    pub browser_url: Option<String>,
+    /// 显式指定 Chrome User Data 目录（用于读取 DevToolsActivePort）
+    #[arg(long = "user-data-dir")]
+    pub user_data_dir: Option<String>,
+    /// 自动发现时的 Chrome 渠道：stable（默认）/ beta / dev / canary
+    #[arg(long = "channel")]
+    pub channel: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GeminiAction {
+    /// 建立并常驻复用本机 Chrome CDP 连接（只需在 Chrome 点一次「允许」，后续所有 agent 无感免弹窗调用）
+    Connect {
+        /// 等待 Chrome 授权与就绪的超时秒数（默认 60）
+        #[arg(long = "timeout")]
+        timeout: Option<u64>,
+        #[command(flatten)]
+        chrome: ChromeTargetArgs,
+    },
+    /// 断开并关闭常驻 Chrome CDP 复用桥接进程
+    Disconnect,
+    #[command(hide = true)]
+    /// Internal persistent Chrome CDP bridge daemon entry; not part of the public agent contract
+    Bridge {
+        #[arg(long = "ready-file")]
+        ready_file: Option<String>,
+        #[arg(long = "timeout")]
+        timeout: Option<u64>,
+        #[command(flatten)]
+        chrome: ChromeTargetArgs,
+    },
+    /// 只读检查本机 Chrome 远程调试连通性、登录状态与已打开的 Gemini 标签页（不消耗额度）
+    Status {
+        #[command(flatten)]
+        chrome: ChromeTargetArgs,
+    },
+    /// 纯本地打包目录为 Gemini 可上传的代码分卷包并做凭据泄露预检（不连网、不消耗额度）
+    Pack {
+        /// 要打包的本地项目或源码目录
+        #[arg(long = "dir")]
+        dir: String,
+        /// 打包产物输出目录（不给则落到系统临时目录 AgentWatcher/web-gemini/bundles/）
+        #[arg(long = "out-dir")]
+        out_dir: Option<String>,
+        /// 单卷体积上限（MB，默认 4）
+        #[arg(long = "max-mb")]
+        max_mb: Option<usize>,
+        /// 允许包含命中凭据扫描规则的文件（默认拦截防误传密钥）
+        #[arg(long = "allow-secrets", default_value_t = false)]
+        allow_secrets: bool,
+    },
+    /// 向 Chrome 网页端 Gemini 发任务并零拷贝落盘完整 Markdown 回复（会消耗网页端独立额度）
+    Ask {
+        /// 提示词正文；也可改用 --prompt-file（传 - 从 stdin 读取）
+        prompt: Option<String>,
+        /// 从文件读取提示词（传 - 表示从 stdin 读取，适合超长提示词）
+        #[arg(long = "prompt-file")]
+        prompt_file: Option<String>,
+        /// 附带上传的本地文件（可重复，总附件上限 10 个，经 CDP 直传零调用方 Token）
+        #[arg(long = "file")]
+        file: Vec<String>,
+        /// 自动打包并直传指定目录的源码（复用 git ls-files 过滤并做凭据预检）
+        #[arg(long = "dir")]
+        dir: Option<String>,
+        /// 网页端模型：carbon（默认，代码与复杂工作）/ neon / helium / auto
+        #[arg(long = "model", default_value = "carbon")]
+        model: String,
+        /// 思考等级（carbon / neon 可用）：low / medium / high
+        #[arg(long = "think")]
+        think: Option<String>,
+        /// 网页端工具模式：chat（默认）/ canvas / deep-research
+        #[arg(long = "mode", default_value = "chat")]
+        mode: String,
+        /// 开启临时对话（不写入 Gemini 侧边栏历史）
+        #[arg(long = "temporary", default_value_t = false)]
+        temporary: bool,
+        /// 续聊既有对话：传完整 URL 或对话 ID（自动复用已打开的对应标签页）
+        #[arg(long = "conversation")]
+        conversation: Option<String>,
+        /// 完整 Markdown 回复的落盘路径（默认落系统临时目录 AgentWatcher/web-gemini/）
+        #[arg(long = "out")]
+        out: Option<String>,
+        /// 在 JSON 信封 data.content 中内联完整正文（默认关闭以保持零双倍 Token）
+        #[arg(long = "stdout-content", default_value_t = false)]
+        stdout_content: bool,
+        /// 总超时秒数（默认 chat/canvas 180 秒，deep-research 600 秒）
+        #[arg(long = "timeout")]
+        timeout: Option<u64>,
+        /// 静默假死看门狗秒数（默认 90 秒无任何新增输出自动停止并返回 stream_stalled）
+        #[arg(long = "stall-timeout")]
+        stall_timeout: Option<u64>,
+        /// 任务结束后保留新创建的 Chrome 标签页（默认自动关闭后台临时标签页）
+        #[arg(long = "keep-tab", default_value_t = false)]
+        keep_tab: bool,
+        /// 放行命中凭据预检的文件（默认拦截，慎用）
+        #[arg(long = "allow-secrets", default_value_t = false)]
+        allow_secrets: bool,
+        #[command(flatten)]
+        chrome: ChromeTargetArgs,
     },
 }
 

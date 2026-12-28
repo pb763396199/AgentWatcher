@@ -6,8 +6,8 @@ mod cli;
 
 use clap::{CommandFactory, Parser};
 use cli::{
-    Cli, Commands, HandoffAction, ImagegenAction, OutputFormat, SessionAction, SkillAction,
-    SuggestAction,
+    Cli, Commands, GeminiAction, HandoffAction, ImagegenAction, OutputFormat, SessionAction,
+    SkillAction, SuggestAction,
 };
 
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -571,4 +571,151 @@ fn session_list_parses_exclude_playground_flag() {
         panic!("expected session list");
     };
     assert!(!exclude_playground);
+}
+
+#[test]
+fn gemini_status_pack_and_ask_parse_all_options() {
+    let parsed = parse(&["gemini", "connect", "--timeout", "90", "--channel", "stable"])
+        .expect("gemini connect parses");
+    let Commands::Gemini {
+        action: GeminiAction::Connect { timeout, chrome },
+    } = parsed.command
+    else {
+        panic!("expected gemini connect");
+    };
+    assert_eq!(timeout, Some(90));
+    assert_eq!(chrome.channel.as_deref(), Some("stable"));
+
+    assert!(parse(&["gemini", "disconnect"]).is_ok());
+
+    let parsed = parse(&[
+        "gemini",
+        "status",
+        "--channel",
+        "canary",
+        "--browser-url",
+        "http://127.0.0.1:9222",
+    ])
+    .expect("gemini status parses");
+    let Commands::Gemini {
+        action: GeminiAction::Status { chrome },
+    } = parsed.command
+    else {
+        panic!("expected gemini status");
+    };
+    assert_eq!(chrome.channel.as_deref(), Some("canary"));
+    assert_eq!(chrome.browser_url.as_deref(), Some("http://127.0.0.1:9222"));
+
+    let parsed = parse(&[
+        "gemini",
+        "pack",
+        "--dir",
+        "F:/demo",
+        "--out-dir",
+        "F:/out",
+        "--max-mb",
+        "8",
+        "--allow-secrets",
+    ])
+    .expect("gemini pack parses");
+    let Commands::Gemini {
+        action:
+            GeminiAction::Pack {
+                dir,
+                out_dir,
+                max_mb,
+                allow_secrets,
+            },
+    } = parsed.command
+    else {
+        panic!("expected gemini pack");
+    };
+    assert_eq!(dir, "F:/demo");
+    assert_eq!(out_dir.as_deref(), Some("F:/out"));
+    assert_eq!(max_mb, Some(8));
+    assert!(allow_secrets);
+
+    let parsed = parse(&[
+        "gemini",
+        "ask",
+        "审查架构",
+        "--dir",
+        "F:/repo",
+        "--file",
+        "a.md",
+        "--file",
+        "b.rs",
+        "--model",
+        "neon",
+        "--think",
+        "medium",
+        "--mode",
+        "canvas",
+        "--temporary",
+        "--conversation",
+        "9dcc2afd4e43a4a3",
+        "--out",
+        "F:/report.md",
+        "--timeout",
+        "300",
+        "--stall-timeout",
+        "60",
+        "--keep-tab",
+    ])
+    .expect("gemini ask parses");
+    let Commands::Gemini {
+        action:
+            GeminiAction::Ask {
+                prompt,
+                file,
+                dir,
+                model,
+                think,
+                mode,
+                temporary,
+                conversation,
+                out,
+                stdout_content,
+                timeout,
+                stall_timeout,
+                keep_tab,
+                ..
+            },
+    } = parsed.command
+    else {
+        panic!("expected gemini ask");
+    };
+    assert_eq!(prompt.as_deref(), Some("审查架构"));
+    assert_eq!(file, vec!["a.md".to_string(), "b.rs".to_string()]);
+    assert_eq!(dir.as_deref(), Some("F:/repo"));
+    assert_eq!(model, "neon");
+    assert_eq!(think.as_deref(), Some("medium"));
+    assert_eq!(mode, "canvas");
+    assert!(temporary);
+    assert_eq!(conversation.as_deref(), Some("9dcc2afd4e43a4a3"));
+    assert_eq!(out.as_deref(), Some("F:/report.md"));
+    assert!(!stdout_content);
+    assert_eq!(timeout, Some(300));
+    assert_eq!(stall_timeout, Some(60));
+    assert!(keep_tab);
+
+    // Default model/mode for minimal ask
+    let minimal = parse(&["gemini", "ask", "--prompt-file", "-"]).expect("stdin prompt parses");
+    let Commands::Gemini {
+        action:
+            GeminiAction::Ask {
+                prompt,
+                prompt_file,
+                model,
+                mode,
+                ..
+            },
+    } = minimal.command
+    else {
+        panic!("expected gemini ask");
+    };
+    assert!(prompt.is_none());
+    assert_eq!(prompt_file.as_deref(), Some("-"));
+    assert_eq!(model, "carbon");
+    assert_eq!(mode, "chat");
 }
