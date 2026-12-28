@@ -11,7 +11,7 @@ AgentWatcher 是一个 Windows 桌面悬浮小工具，目标是像输入法候�
 - Antigravity 桌面会话
 - 会话用量展示（实验）：卡片紧凑用量行与悬浮预览「用量」区块，token/轮次/工具/模型/时长随扫描源能力而定，缺项显示 —。
 
-当前发布版本：v0.1.11。仓库使用 Tauri 2 作为桌面应用壳，前端入口 [ui/index.html](ui/index.html) 是唯一 UI 源文件。AgentWatcher 主仓库保持零插件可启动、构建和测试，外部插件通过独立 `*.awplugin` 描述文件发现和启用。
+当前发布版本：v0.1.13。仓库使用 Tauri 2 作为桌面应用壳，前端入口 [ui/index.html](ui/index.html) 是唯一 UI 源文件。AgentWatcher 主仓库保持零插件可启动、构建和测试，外部插件通过独立 `*.awplugin` 描述文件发现和启用。
 
 **平台支持**：Windows 与 macOS 双平台。GUI 悬浮窗在 macOS 上以未签名侧载构建运行（`npm run dev` 开发、`npx tauri build` 产出 `AgentWatcher.app`；性能诊断面板的进程采样在 macOS 暂为空列表）；`agentwatcher-cli`（AI/终端用的 headless 查询入口）在 macOS 用 `cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin agentwatcher-cli` 构建，session 列表/详情/用量/接续导出/技能分发等只读能力与 Windows 同口径（数据源按平台解析：VS Code 走 `~/Library/Application Support/Code`，`.codex` / `.claude` / `.local/share/opencode` 等家目录布局两平台一致）。Mac 上的 ChatGPT 桌面版（内嵌 Codex）与 Codex CLI 共享 `~/.codex/skills/`，`agentwatcher-cli skill install` 一次装好。
 
@@ -147,6 +147,7 @@ npm run dev:ui
 | `agentwatcher-cli suggest prompt <id>` | 只组装建议上下文与提示词，不调模型、不写盘，用来核对建议依据 |
 | `agentwatcher-cli suggest generate <id> [--avoid <上一条>] [--model <模型名>] [--effort <档>] [--timeout <秒>] [--engine auto\|sample\|exec] [--via session\|codex] [--session-path <路径>]` | 真实调该会话所属 agent 的模型生成一条建议回复（≤120 字）；`--via codex` 跨引擎用 Codex 生成。会产生 token 用量 |
 | `agentwatcher-cli imagegen generate <提示词> [--out <路径>] [--timeout <秒>]` | 经 Codex 内置 image_gen 工具生成一张图片，所有 agent 通用、无需 `OPENAI_API_KEY`；生图模型由 Codex 云端自动选择（无 `--model`）。`--out` 缺省落系统临时目录 `AgentWatcher\imagegen\`。会产生编排 token 用量 |
+| `agentwatcher-cli gemini connect [--timeout <秒>]` / `disconnect` / `status` / `pack --dir <目录>` / `ask [提示词] [--dir <目录>] [--file <路径>...] [--model carbon\|neon\|helium\|auto] [--think low\|medium\|high] [--mode chat\|canvas\|deep-research] [--conversation <链接或ID>] [--out <路径>]` | 经本机已登录 Chrome CDP 驱动网页端 Gemini（不依赖 Antigravity 或 MCP，所有 agent/终端通用）：`connect` 一次授权常驻复用并自动将 Chrome 拉到前台；`pack` 复用 `git ls-files` 分卷并拦截疑似密钥；`ask` 零拷贝直传附件并将完整原始 Markdown 直接落盘 `--out`，stdout 仅输出精简元信息信封（零双倍 Token） |
 | `agentwatcher-cli skill install [--dir <目录>]` | 把 AgentWatcher 用法技能装进本机 AI 宿主（ZCode / Claude Code / Codex / 通用 agents 目录 / OpenCode / WorkBuddy / Antigravity，只装已安装的宿主），AI 装完即会使用本 CLI；重复执行覆盖升级 |
 | `agentwatcher-cli skill list [--dir <目录>]` | 查看各宿主技能目录的安装状态 |
 | `agentwatcher-cli skill status [--dir <目录>]` | 自检安装状态：逐宿主给出下一步动作（none / skill install / skip）与汇总 |
@@ -182,7 +183,7 @@ npm run dev:ui
 
 ### 无副作用承诺
 
-CLI 进程不启动任何常驻后台服务：Codex 会话走本地会话文件扫描（`~/.codex/sessions`），不拉起 Codex app-server；执行结束进程即退出，不驻留。会写盘的只有声明过的几类：`skill install / remove` 只写指定技能目录；`handoff export` 与 `.jsonl.zst` 解压副本写系统临时目录 `AgentWatcher\handoff-sources\`；全历史 `session list` 写 `AgentWatcher\cli-scan-cache\` 跨进程缓存（120 秒有效）；`imagegen generate` 写 `--out` 路径或缺省的 `AgentWatcher\imagegen\`；工作流命令按需写工作流服务数据目录。
+CLI 进程默认不启动常驻后台服务：Codex 会话走本地会话文件扫描（`~/.codex/sessions`），不拉起 Codex app-server；执行结束进程即退出，不驻留（仅显式执行 `gemini connect` 或工作流命令时按需拉起对应常驻桥接/服务，可用 `gemini disconnect` / `service stop` 关闭）。会写盘的只有声明过的几类：`skill install / remove` 只写指定技能目录；`handoff export` 与 `.jsonl.zst` 解压副本写系统临时目录 `AgentWatcher\handoff-sources\`；全历史 `session list` 写 `AgentWatcher\cli-scan-cache\` 跨进程缓存（120 秒有效）；`imagegen generate` 写 `--out` 路径或缺省的 `AgentWatcher\imagegen\`；`gemini pack / ask` 写 `--out-dir` / `--out` 或 `AgentWatcher\web-gemini\`（`ask --dir` 自动临时分卷用完即删）；工作流命令按需写工作流服务数据目录。
 
 ### 给 AI 宿主装用法技能
 

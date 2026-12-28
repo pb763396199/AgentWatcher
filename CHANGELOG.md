@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.1.13 - 2026-12-28
+
+- **新增零双倍 Token 的 Chrome 网页端 Gemini CLI 管线（`agentwatcher-cli gemini`）**：纯 Rust 独立模块 `src-tauri/src/web_gemini/`（基于开源 `tungstenite` 0.30，无 GUI / Antigravity / MCP / Node 依赖），任何终端或 AI 助手（Codex / Claude Code / OpenCode / ZCode / WorkBuddy / Antigravity）均可直接调用本机已登录 Chrome 的网页端 Gemini（如 Google AI Ultra 独立网页额度）：
+  - `gemini connect` / `disconnect`：常驻复用单条已授权 Chrome DevTools WebSocket 连接（25s 心跳保活、回环随机 token 常量时间鉴权、有界帧读取、Chrome 关闭自动退出）；首次在 `DevToolsActivePort` 握手等待 >350 ms 时自动按进程名 `chrome.exe` 将 Chrome 恢复并拉至前台（macOS 走 `osascript`；可通过 `AGENTWATCHER_CHROME_NO_FOCUS=1` 关闭），全天只需点一次「允许」，后续调用零弹窗、零抢焦点。
+  - `gemini status`：只读探测本机 Chrome 远程调试连通性、登录状态与已打开的 Gemini 标签页，不消耗额度。
+  - `gemini pack --dir <目录>`：纯本地源码分卷打包与凭据泄露预检（Git 仓库复用 `git ls-files --exclude-standard`、跳过二进制与构建目录、单卷 100 MB 硬上限、默认拦截疑似 API Key / 私钥 / 会话 Cookie，`--allow-secrets` 可显式放行）。
+  - `gemini ask`：支持位置提示词或 `--prompt-file -`（stdin）、`--file`（≤10 个附件，含图片与文档）与 `--dir` 自动打包经原生 CDP `DOM.setFileInputFiles` 零拷贝直传（自动打包临时目录用完即删）；支持 `--model carbon|neon|helium|auto`、`--think low|medium|high`、`--mode chat|canvas|deep-research`、`--temporary`、`--conversation <链接或ID>` 续聊复用标签页；内置 `--stall-timeout` 假死看门狗与页面错误横幅/上传拒绝快失败，检测登录页或 CAPTCHA 立即中止绝不绕过；通过页内拦截 `navigator.clipboard.write` 抓取 100% 原始 Markdown 直接写盘 `--out`（零污染系统剪贴板），stdout 默认仅输出精简元信息与标题目录信封（零双倍 Token，需内联正文时显式传 `--stdout-content`）。
+- **内嵌用法技能升至 v9**：[SKILL.md](src-tauri/src/bin/agentwatcher-cli/skill/SKILL.md) 与 [README.md](README.md) 同步补齐 `gemini connect/disconnect/status/pack/ask` 命令表、零双倍 Token 协作流程与失败码；`agentwatcher-cli skill install` 可一键刷新本机全部已安装 AI 宿主。
+- **包含自 `v0.1.12` 标签以来的增量提交**：会话卡片右键「复制会话 ID」、跨机器读取指南、技能文档 v8 与 clap→文档反向契约门禁（此前曾作为 v0.1.12 原地热修发布，本次正式并入 `v0.1.13` 独立版本标签）。
+- **新增进程内 Mock Chrome CDP 集成测试套件**（`src-tauri/tests/web_gemini_integration.rs`）：真实本地 TCP + RFC 6455 WebSocket 覆盖 Ping/Pong、HTTP `/json/version` 发现、桥接鉴权/生命周期/零拷贝落盘/临时包回收，以及 `not_logged_in` / `captcha_blocked` / `error_banner` / `stream_stalled` / `generation_timeout` 跨桥接错误码保真与自动点停止。
+
+发布包：`AgentWatcher-v0.1.13-windows-x64.zip`
+
+SHA256：`8C0E38A47553367AE0432CE785477A09DB01B887C4EAAFA864D881774CF72711`
+
+验证：`cargo check --no-default-features --bin agentwatcher-cli` 通过；`cargo test --manifest-path src-tauri/Cargo.toml`（lib 207 + CLI 分类学 23 + CLI 契约 17 + web_gemini Mock CDP 集成 4 + workflow 契约 12 + workflow_git 1 全绿；`workflow_codex` 真实模型用例未重跑——本版本未动工作流引擎代码）；`npm run test:tauri:smoke`（附着真实桌面 dev CDP 9223）通过；Bridge 语法检查与 handoff 路由测试通过；`git diff --check` 通过；`npm run package:exe` 打包通过；最终 VSIX 重复安装两次仅稳定 ID `agentwatcher.agentwatcher-vscode-session-bridge@0.1.12`（无任何 `safe*`）；发布目录 `AgentWatcher.exe` 独立启动实证通过；随包 `agentwatcher-cli.exe` 实测 `0.1.13` 且内嵌 `docVersion 9`；真机 Chrome 端到端实测 `gemini connect`（含自动拉起前台）→ `gemini status`（零弹窗）→ `gemini ask --dir --model carbon --out`（零拷贝源码直传与原始 Markdown 落盘）通过。已知限制：Bridge 版本保持独立 `0.1.12`；四组合（中英文×明暗）人工目视验收本版未重跑（前端 UI 未改动）。
+
 ## v0.1.12 - 2026-11-23
 
 - 【2026-11-30 热修，原地覆盖本 zip】session 卡片右键新增「复制会话 ID」：复制 `provider:自然键` 完整会话 ID 到剪贴板，中英文案齐全（复制会话 ID / 已复制会话 ID），剪贴板失败时 toast 兜底显示完整 ID；右键菜单高度随新增菜单项自适应（160→194）。技能文档升 v8：补上 imagegen 生成图片章节（`imagegen generate` 命令 2026-11-10 就上线，但技能文档任何版本都没记载过，宿主 agent 只能靠 `--help` 自行发现——真实踩坑：一个会话按旧文档绕了两条弯路才找到命令）；同时补齐 `service status/start/stop`、`workflow plugin/restore`、`skill status/print/remove` 等有命令没文档的条目；新增 clap→文档反向契约测试（公开子命令必须写进技能文档，防再腐烂）。README 的 CLI 命令表同步补齐 suggest/imagegen/workflow/service/install-cli。随包 `agentwatcher-cli.exe` 实测内嵌 docVersion 8。
