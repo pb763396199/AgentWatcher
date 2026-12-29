@@ -1992,6 +1992,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       padding: 0 12px;
       border-top: 1px solid var(--border);
       background: #1b1b1b;
@@ -2000,6 +2001,58 @@
     }
 
     .status-row strong { color: #dcdcdc; font-weight: 600; }
+
+    .chrome-bridge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 150px;
+      padding: 1px 7px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 10px;
+      line-height: 1.5;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chrome-bridge-pill:hover,
+    .chrome-bridge-pill:focus-visible {
+      outline: none;
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .chrome-bridge-dot {
+      width: 6px;
+      height: 6px;
+      flex: 0 0 6px;
+      border-radius: 50%;
+      background: var(--soft);
+    }
+
+    .chrome-bridge-dot.is-connected {
+      background: #4ec9b0;
+      box-shadow: 0 0 0 2px rgba(78, 201, 176, 0.2);
+    }
+
+    body[data-theme="light"] .chrome-bridge-dot.is-connected {
+      background: #2f8a57;
+      box-shadow: 0 0 0 2px rgba(47, 138, 87, 0.18);
+    }
+
+    .chrome-bridge-setting-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--muted);
+    }
 
     .compact-rail {
       position: absolute;
@@ -2623,13 +2676,122 @@
 
     .perf-body {
       display: grid;
-      grid-template-rows: auto auto minmax(0, 1fr);
+      grid-template-rows: auto auto auto minmax(160px, 1fr);
       gap: 8px;
       min-height: 0;
-      overflow: hidden;
+      overflow-y: auto;
+      overflow-x: hidden;
       padding: 9px;
       scrollbar-width: thin;
       scrollbar-color: #5f5f5f #252526;
+    }
+
+    .perf-web-quota {
+      padding: 7px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .perf-web-quota-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .perf-web-quota-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .perf-web-quota-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .perf-web-quota-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .perf-web-quota-badge.is-connected {
+      border-color: rgba(78, 201, 176, 0.45);
+      color: #8ee0cf;
+    }
+
+    .perf-web-quota-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .perf-web-quota-cell {
+      min-width: 0;
+      padding: 6px 7px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--surface-2);
+    }
+
+    .perf-web-quota-cell span {
+      display: block;
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .perf-web-quota-cell strong {
+      display: block;
+      margin-top: 2px;
+      font-size: 12px;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .perf-web-quota-cell em {
+      display: block;
+      margin-top: 3px;
+      font-style: normal;
+      font-size: 10px;
+      line-height: 1.3;
+      color: var(--muted);
+    }
+
+    .perf-web-quota-cell em.is-warn {
+      color: #ce9178;
+    }
+
+    body[data-theme="light"] .perf-web-quota,
+    body[data-theme="light"] .perf-web-quota-cell {
+      background: #ffffff;
+      color: #1f1f1f;
+    }
+
+    body[data-theme="light"] .perf-web-quota-badge.is-connected {
+      border-color: rgba(47, 138, 87, 0.45);
+      color: #1f6d42;
+    }
+
+    body[data-theme="light"] .perf-web-quota-cell em.is-warn {
+      color: #9a4d25;
     }
 
     .perf-signal {
@@ -5872,6 +6034,13 @@
             <button class="preset-btn" id="bridgeAction" type="button" style="padding: 3px 8px; font-size: 11px;" disabled data-i18n="bridgeInstall">Install</button>
           </div>
         </div>
+        <div class="settings-group" id="chromeBridgeGroup">
+          <div class="settings-group-title" data-i18n="chromeBridgeTitle">Chrome Web Bridge</div>
+          <div class="setting-row">
+            <span class="chrome-bridge-setting-status"><span class="chrome-bridge-dot" id="chromeBridgeDot" aria-hidden="true"></span><span id="chromeBridgeStatus">Checking...</span></span>
+            <button class="preset-btn" id="chromeBridgeAction" type="button" style="padding: 3px 8px; font-size: 11px;" data-i18n="chromeBridgeReconnect">Reconnect</button>
+          </div>
+        </div>
         <div class="settings-group plugin-workflow-panel" id="pluginPanel" data-i18n-aria="pluginManagement">
           <div class="plugin-workflow-head">
             <div class="settings-group-title plugin-workflow-title" id="pluginTitle" data-i18n="pluginManagement">Plugin management</div>
@@ -6003,7 +6172,7 @@
           <div class="overflow-footer"><span id="overflowText">Scroll continues by priority: waiting, running, idle</span><div class="overflow-map"><span></span><span></span><span></span></div></div>
         </section>
 
-        <footer class="status-row"><span><strong id="sessionTotal">51</strong> <span id="sessionLabel">sessions</span></span><span id="filterState">Updated 2s ago</span></footer>
+        <footer class="status-row"><span><strong id="sessionTotal">51</strong> <span id="sessionLabel">sessions</span></span><button class="chrome-bridge-pill" id="chromeBridgePill" type="button" title="Chrome Web Bridge & Quota Pool"><span class="chrome-bridge-dot" id="chromeBridgePillDot" aria-hidden="true"></span><span id="chromeBridgePillText">Chrome</span></button><span id="filterState">Updated 2s ago</span></footer>
       </div>
           <section class="agenttask-face" id="agentTaskFace" aria-hidden="true" data-i18n-aria="agentTaskFaceLabel">
         <header class="native-titlebar agenttask-titlebar" id="agentTaskTitlebar" data-tauri-drag-region>
@@ -6435,6 +6604,27 @@
             <em class="perf-explain" id="perfScopeExplain">--</em>
           </div>
         </div>
+        <section class="perf-web-quota" id="perfWebQuotaCard" aria-label="Web Quota Pool">
+          <div class="perf-web-quota-head">
+            <span class="perf-web-quota-title" data-i18n="webQuotaTitle">Web Quota Pool (7d)</span>
+            <div class="perf-web-quota-controls">
+              <span class="perf-web-quota-badge" id="perfChromeBridgeBadge"><span class="chrome-bridge-dot" id="perfChromeBridgeDot" aria-hidden="true"></span><span id="perfChromeBridgeText">Chrome</span></span>
+              <button class="perf-copy" id="perfChromeReconnectBtn" type="button" data-i18n="chromeBridgeReconnect">Reconnect</button>
+            </div>
+          </div>
+          <div class="perf-web-quota-grid">
+            <div class="perf-web-quota-cell">
+              <span data-i18n="webQuotaFlowLabel">Google Flow Credits</span>
+              <strong id="perfFlowQuotaValue">--</strong>
+              <em id="perfFlowQuotaExplain">--</em>
+            </div>
+            <div class="perf-web-quota-cell">
+              <span data-i18n="webQuotaGeminiLabel">Gemini Web Offload</span>
+              <strong id="perfGeminiQuotaValue">--</strong>
+              <em id="perfGeminiQuotaExplain">--</em>
+            </div>
+          </div>
+        </section>
         <div class="perf-process-panel">
           <div class="perf-section-title">
             <span id="perfProcessesTitle" data-i18n="perfProcessesTitle">Process tree</span>
@@ -6612,6 +6802,21 @@
     const waitingAlertDurationSeconds = document.getElementById('waitingAlertDurationSeconds');
     const bridgeStatus = document.getElementById('bridgeStatus');
     const bridgeAction = document.getElementById('bridgeAction');
+    const chromeBridgeDot = document.getElementById('chromeBridgeDot');
+    const chromeBridgeStatus = document.getElementById('chromeBridgeStatus');
+    const chromeBridgeAction = document.getElementById('chromeBridgeAction');
+    const chromeBridgePill = document.getElementById('chromeBridgePill');
+    const chromeBridgePillDot = document.getElementById('chromeBridgePillDot');
+    const chromeBridgePillText = document.getElementById('chromeBridgePillText');
+    const perfWebQuotaCard = document.getElementById('perfWebQuotaCard');
+    const perfChromeBridgeBadge = document.getElementById('perfChromeBridgeBadge');
+    const perfChromeBridgeDot = document.getElementById('perfChromeBridgeDot');
+    const perfChromeBridgeText = document.getElementById('perfChromeBridgeText');
+    const perfChromeReconnectBtn = document.getElementById('perfChromeReconnectBtn');
+    const perfFlowQuotaValue = document.getElementById('perfFlowQuotaValue');
+    const perfFlowQuotaExplain = document.getElementById('perfFlowQuotaExplain');
+    const perfGeminiQuotaValue = document.getElementById('perfGeminiQuotaValue');
+    const perfGeminiQuotaExplain = document.getElementById('perfGeminiQuotaExplain');
     const perfPanel = document.getElementById('perfPanel');
     const perfTitlebar = document.getElementById('perfTitlebar');
     const perfAgentScope = document.getElementById('perfAgentScope');
@@ -6828,6 +7033,10 @@
     let bridgeStatusCache = null;
     let bridgeStatusCheckedAt = 0;
     let bridgeStatusInFlight = null;
+    let chromeBridgeCache = null;
+    let webUsageCache = null;
+    let chromeBridgeCheckedAt = 0;
+    let chromeBridgeInFlight = null;
     let performanceTimer = 0;
     let performanceFrontendTimer = 0;
     let performanceFrameId = 0;
@@ -6874,7 +7083,7 @@
     const PERFORMANCE_PROCESS_COLUMNS_KEY = 'agentwatcher.performanceProcessColumns';
     const PERFORMANCE_PANEL_MIN_WIDTH = 340;
     const PERFORMANCE_PANEL_MIN_HEIGHT = 320;
-    const PERFORMANCE_PANEL_DEFAULT_SIZE = { width: 460, height: 620 };
+    const PERFORMANCE_PANEL_DEFAULT_SIZE = { width: 460, height: 740 };
     const PERFORMANCE_HISTORY_LIMIT = 28;
     const PERFORMANCE_PROCESS_COLUMN_DEFAULTS = { name: 132, role: 86, cpu: 54, trend: 74, memory: 78 };
     const PERFORMANCE_PROCESS_COLUMN_MIN = { name: 86, role: 58, cpu: 44, trend: 46, memory: 56 };
@@ -7194,7 +7403,25 @@
         perfResizeTopLeft: 'Resize diagnostics from top left',
         perfResizeTopRight: 'Resize diagnostics from top right',
         perfResizeBottomLeft: 'Resize diagnostics from bottom left',
-        perfResizeBottomRight: 'Resize diagnostics from bottom right'
+        perfResizeBottomRight: 'Resize diagnostics from bottom right',
+        chromeBridgeTitle: 'Chrome Web Bridge',
+        chromeBridgeReconnect: 'Reconnect',
+        chromeBridgeChecking: 'Checking...',
+        chromeBridgePreviewOnly: 'Preview only',
+        chromeBridgeHosted: 'Connected (Desktop)',
+        chromeBridgeExternal: 'Connected (CLI)',
+        chromeBridgeDisconnected: 'Disconnected',
+        chromeBridgeReconnecting: 'Reconnecting Chrome bridge… Approve in Chrome if prompted',
+        chromeBridgePillConnected: 'Chrome',
+        chromeBridgePillDisconnected: 'Chrome off',
+        webQuotaTitle: 'Web Quota Pool (7d)',
+        webQuotaFlowLabel: 'Google Flow (Official)',
+        webQuotaGeminiLabel: 'Gemini Web (Offload)',
+        webQuotaFlowNoSnapshot: 'Run flow status to capture live credits',
+        webQuotaFlowSummary: '{imgs} img · {vids} vid · {free} free',
+        webQuotaGeminiSaved: 'Saved ~{tokens}',
+        webQuotaGeminiSummary: '{total} runs ({ok} ok) · soft-cap plan',
+        webQuotaGeminiLimitPrefix: 'Limit notice: '
       });
       Object.assign(i18n.zh, {
         openWorkspace: '打开工作区：',
@@ -7380,7 +7607,25 @@
         perfResizeTopLeft: '从左上角调整诊断面板大小',
         perfResizeTopRight: '从右上角调整诊断面板大小',
         perfResizeBottomLeft: '从左下角调整诊断面板大小',
-        perfResizeBottomRight: '从右下角调整诊断面板大小'
+        perfResizeBottomRight: '从右下角调整诊断面板大小',
+        chromeBridgeTitle: 'Chrome Web 桥接',
+        chromeBridgeReconnect: '重连',
+        chromeBridgeChecking: '检查中...',
+        chromeBridgePreviewOnly: '仅预览',
+        chromeBridgeHosted: '已连接（桌面端托管）',
+        chromeBridgeExternal: '已连接（外部 CLI）',
+        chromeBridgeDisconnected: '未连接',
+        chromeBridgeReconnecting: '已触发 Chrome 桥接重连，若 Chrome 弹窗请点击允许',
+        chromeBridgePillConnected: 'Chrome',
+        chromeBridgePillDisconnected: 'Chrome 未连',
+        webQuotaTitle: 'Web 额度池（近 7 天）',
+        webQuotaFlowLabel: 'Google Flow（官方精确点数）',
+        webQuotaGeminiLabel: 'Gemini 网页端（零拷贝省流）',
+        webQuotaFlowNoSnapshot: '跑一次 flow status 即可捕获精确余量',
+        webQuotaFlowSummary: '图 {imgs} · 视 {vids} · 免费 {free} 次',
+        webQuotaGeminiSaved: '省 ~{tokens}',
+        webQuotaGeminiSummary: '{total} 次（成功 {ok}）· 软限额无官方余量',
+        webQuotaGeminiLimitPrefix: '限额提醒：'
       });
 
     const handoffLaunchModes = [
@@ -12189,6 +12434,8 @@
       if (key === 'language') {
         applyLanguage({ deferDynamic: true });
         renderBridgeStatus();
+      renderChromeBridgeStatus();
+      renderPerfWebQuota();
       }
       if (key === 'maxCardsPerRow') {
         setIconsPerRow(sizeRange.value, false);
@@ -12772,6 +13019,7 @@
           scan: {}
         };
       }
+      await checkChromeBridgeAndWebUsage({ force: !!options.force });
       renderPerformancePanel();
     }
 
@@ -12871,6 +13119,7 @@
       perfUiExplain.textContent = t('perfUiExplain');
       perfHotProcessExplain.textContent = hottestProcess ? hotProcessExplain(hottestProcess) : t('perfHotProcessExplain');
       perfScopeExplain.textContent = scope.explain;
+      renderPerfWebQuota();
       renderPerformanceProcesses(processes, snapshot.error);
     }
 
@@ -15524,6 +15773,7 @@ function analyticsRememberSession(normalized) {
       document.body.classList.toggle('is-task-settings-open', open);
       if (open) {
         checkBridgeStatus();
+        checkChromeBridgeAndWebUsage({ force: false });
         refreshPluginCatalog({ silent: true });
         if (isAgentTaskMode) {
           agentTaskFace?.setAttribute('aria-hidden', 'false');
@@ -16206,6 +16456,8 @@ function analyticsRememberSession(normalized) {
         updatePerformanceScopeControl();
         updatePerformanceSpeedControl();
         if (shouldUpdatePerformanceForLanguage()) renderPerformancePanel();
+        renderChromeBridgeStatus();
+        renderPerfWebQuota();
         renderPluginPanel();
       };
       if (options.deferDynamic) {
@@ -17052,6 +17304,201 @@ function analyticsRememberSession(normalized) {
         bridgeAction.textContent = t('bridgeRetry');
         bridgeAction.disabled = false;
         showToast(t('bridgeInstallFailed') + ': ' + String(error));
+      }
+    }
+
+    function formatCompactQuotaNumber(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return '--';
+      if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
+      if (n >= 10_000) return (n / 1_000).toFixed(1) + 'K';
+      return n.toLocaleString();
+    }
+
+    function browserMockChromeBridge() {
+      return {
+        connected: false,
+        hostedByThisProcess: false,
+        pid: null,
+        port: null,
+        endpointSource: null,
+        chromeVersion: null,
+        geminiTabCount: 0,
+        flowTabCount: 0
+      };
+    }
+
+    function browserMockWebUsage() {
+      return {
+        windowDays: 7,
+        quota: { flow: null, gemini: null },
+        gemini: { totalRequests: 0, succeeded: 0, failed: 0, estimatedSavedLocalTokens: 0 },
+        flow: { totalRequests: 0, succeeded: 0, failed: 0, imageOutputs: 0, videoOutputs: 0, zeroCreditRuns: 0 }
+      };
+    }
+
+    function renderChromeBridgeStatus(status = chromeBridgeCache, usage = webUsageCache) {
+      const connected = Boolean(status && status.connected);
+      const hosted = Boolean(status && status.hostedByThisProcess);
+      const tabsSummary = connected
+        ? ' · G:' + (status.geminiTabCount || 0) + ' / F:' + (status.flowTabCount || 0)
+        : '';
+      const versionShort = status?.chromeVersion ? String(status.chromeVersion).split('/')[0] : '';
+
+      if (chromeBridgeDot) chromeBridgeDot.classList.toggle('is-connected', connected);
+      if (chromeBridgeStatus) {
+        if (!tauriInvoke) {
+          chromeBridgeStatus.textContent = t('chromeBridgePreviewOnly');
+        } else if (!status) {
+          chromeBridgeStatus.textContent = t('chromeBridgeChecking');
+        } else if (connected) {
+          chromeBridgeStatus.textContent = (hosted ? t('chromeBridgeHosted') : t('chromeBridgeExternal'))
+            + (versionShort ? ' · ' + versionShort : '') + tabsSummary;
+        } else {
+          chromeBridgeStatus.textContent = t('chromeBridgeDisconnected');
+        }
+      }
+      if (chromeBridgeAction) {
+        chromeBridgeAction.disabled = !tauriInvoke;
+        chromeBridgeAction.textContent = t('chromeBridgeReconnect');
+      }
+
+      if (chromeBridgePillDot) chromeBridgePillDot.classList.toggle('is-connected', connected);
+      if (chromeBridgePillText) {
+        const flowCredits = usage?.quota?.flow?.creditsRemaining;
+        const creditSuffix = Number.isFinite(Number(flowCredits))
+          ? ' · ' + formatCompactQuotaNumber(flowCredits)
+          : '';
+        chromeBridgePillText.textContent = connected
+          ? t('chromeBridgePillConnected') + creditSuffix
+          : t('chromeBridgePillDisconnected') + creditSuffix;
+      }
+      if (chromeBridgePill) {
+        const titleParts = [
+          t('chromeBridgeTitle') + ': ' + (connected ? (hosted ? t('chromeBridgeHosted') : t('chromeBridgeExternal')) : t('chromeBridgeDisconnected'))
+        ];
+        const fq = usage?.quota?.flow;
+        if (fq && Number.isFinite(Number(fq.creditsRemaining))) {
+          titleParts.push('Flow: ' + Number(fq.creditsRemaining).toLocaleString() + (fq.planTier ? ' (' + fq.planTier + ')' : ''));
+        }
+        chromeBridgePill.title = titleParts.join(' | ');
+      }
+    }
+
+    function renderPerfWebQuota(status = chromeBridgeCache, usage = webUsageCache) {
+      if (!perfWebQuotaCard) return;
+      const connected = Boolean(status && status.connected);
+      const hosted = Boolean(status && status.hostedByThisProcess);
+      if (perfChromeBridgeDot) perfChromeBridgeDot.classList.toggle('is-connected', connected);
+      if (perfChromeBridgeBadge) perfChromeBridgeBadge.classList.toggle('is-connected', connected);
+      if (perfChromeBridgeText) {
+        if (!tauriInvoke) {
+          perfChromeBridgeText.textContent = t('chromeBridgePreviewOnly');
+        } else if (!status) {
+          perfChromeBridgeText.textContent = t('chromeBridgeChecking');
+        } else if (connected) {
+          perfChromeBridgeText.textContent = (hosted ? t('chromeBridgeHosted') : t('chromeBridgeExternal'))
+            + ' · G:' + (status.geminiTabCount || 0) + ' F:' + (status.flowTabCount || 0);
+        } else {
+          perfChromeBridgeText.textContent = t('chromeBridgeDisconnected');
+        }
+      }
+      if (perfChromeReconnectBtn) {
+        perfChromeReconnectBtn.disabled = !tauriInvoke;
+        perfChromeReconnectBtn.textContent = t('chromeBridgeReconnect');
+      }
+
+      const flowQuota = usage?.quota?.flow;
+      const flowTotals = usage?.flow || {};
+      if (perfFlowQuotaValue) {
+        if (flowQuota && Number.isFinite(Number(flowQuota.creditsRemaining))) {
+          const tier = flowQuota.planTier ? ' · ' + flowQuota.planTier : '';
+          perfFlowQuotaValue.textContent = Number(flowQuota.creditsRemaining).toLocaleString() + tier;
+        } else {
+          perfFlowQuotaValue.textContent = '--';
+        }
+      }
+      if (perfFlowQuotaExplain) {
+        const statsText = t('webQuotaFlowSummary')
+          .replace('{imgs}', String(flowTotals.imageOutputs || 0))
+          .replace('{vids}', String(flowTotals.videoOutputs || 0))
+          .replace('{free}', String(flowTotals.zeroCreditRuns || 0));
+        if (flowQuota && flowQuota.creditsResetText) {
+          perfFlowQuotaExplain.textContent = statsText + ' · ' + flowQuota.creditsResetText;
+        } else if (flowQuota && Number.isFinite(Number(flowQuota.creditsRemaining))) {
+          perfFlowQuotaExplain.textContent = statsText;
+        } else {
+          perfFlowQuotaExplain.textContent = (flowTotals.totalRequests ? statsText + ' · ' : '') + t('webQuotaFlowNoSnapshot');
+        }
+      }
+
+      const gemQuota = usage?.quota?.gemini;
+      const gemTotals = usage?.gemini || {};
+      if (perfGeminiQuotaValue) {
+        const saved = Number(gemTotals.estimatedSavedLocalTokens || 0);
+        perfGeminiQuotaValue.textContent = saved > 0
+          ? t('webQuotaGeminiSaved').replace('{tokens}', formatCompactQuotaNumber(saved))
+          : (gemTotals.totalRequests || 0) + (currentLang === 'zh' ? ' 次' : ' runs');
+      }
+      if (perfGeminiQuotaExplain) {
+        const base = t('webQuotaGeminiSummary')
+          .replace('{total}', String(gemTotals.totalRequests || 0))
+          .replace('{ok}', String(gemTotals.succeeded || 0));
+        if (gemQuota?.lastLimitWarning) {
+          perfGeminiQuotaExplain.textContent = t('webQuotaGeminiLimitPrefix') + gemQuota.lastLimitWarning;
+          perfGeminiQuotaExplain.classList.add('is-warn');
+        } else {
+          perfGeminiQuotaExplain.textContent = base;
+          perfGeminiQuotaExplain.classList.remove('is-warn');
+        }
+      }
+    }
+
+    async function checkChromeBridgeAndWebUsage(options = {}) {
+      if (!tauriInvoke) {
+        chromeBridgeCache = browserMockChromeBridge();
+        webUsageCache = browserMockWebUsage();
+        renderChromeBridgeStatus();
+        renderPerfWebQuota();
+        return;
+      }
+      const cacheTtlMs = Number(options.cacheTtlMs) || 8_000;
+      if (!options.force && chromeBridgeCache && webUsageCache && Date.now() - chromeBridgeCheckedAt <= cacheTtlMs) {
+        renderChromeBridgeStatus();
+        renderPerfWebQuota();
+        return;
+      }
+      if (chromeBridgeInFlight) {
+        await chromeBridgeInFlight;
+        renderChromeBridgeStatus();
+        renderPerfWebQuota();
+        return;
+      }
+      chromeBridgeInFlight = Promise.all([
+        tauriInvoke('get_chrome_bridge_status').catch(() => browserMockChromeBridge()),
+        tauriInvoke('get_web_usage_summary', { days: 7 }).catch(() => browserMockWebUsage())
+      ]);
+      try {
+        const [bridgeRes, usageRes] = await chromeBridgeInFlight;
+        chromeBridgeCache = bridgeRes;
+        webUsageCache = usageRes;
+        chromeBridgeCheckedAt = Date.now();
+        renderChromeBridgeStatus();
+        renderPerfWebQuota();
+      } finally {
+        chromeBridgeInFlight = null;
+      }
+    }
+
+    async function reconnectChromeBridge() {
+      if (!tauriInvoke) return;
+      try {
+        await tauriInvoke('reconnect_chrome_bridge');
+        showToast(t('chromeBridgeReconnecting'));
+        window.setTimeout(() => checkChromeBridgeAndWebUsage({ force: true }), 1500);
+        window.setTimeout(() => checkChromeBridgeAndWebUsage({ force: true }), 4500);
+      } catch (error) {
+        showToast(String(error));
       }
     }
 
@@ -18710,6 +19157,7 @@ function analyticsRememberSession(normalized) {
       document.addEventListener('keydown', handlePerformanceSpeedKeydown);
       perfCopy.addEventListener('click', copyPerformanceSnapshot);
       perfClose.addEventListener('click', closePerformancePanel);
+      perfChromeReconnectBtn?.addEventListener('click', reconnectChromeBridge);
       perfTitlebar.addEventListener('pointerdown', startPerformancePanelDrag);
       perfResizeHandles.forEach(handle => handle.addEventListener('pointerdown', startPerformancePanelResize));
       perfProcesses.addEventListener('click', event => {
@@ -19139,6 +19587,8 @@ function analyticsRememberSession(normalized) {
       zoomLevel.addEventListener('change', () => setPageZoom(zoomLevel.value, { announce: true }));
       waitingAlertDurationSeconds.addEventListener('change', () => updateSetting('waitingAlertDurationSeconds', clampNumber(waitingAlertDurationSeconds.value, 1, 300, defaultSettings.waitingAlertDurationSeconds), { announce: true, refresh: false }));
       bridgeAction.addEventListener('click', installBridge);
+      chromeBridgeAction?.addEventListener('click', reconnectChromeBridge);
+      chromeBridgePill?.addEventListener('click', () => updateSetting('performanceDebug', true, { announce: false, refresh: false }));
       perfAgentScope.addEventListener('click', togglePerformanceAgentProcessScope);
       perfUpdateSpeed.addEventListener('click', togglePerformanceSpeedMenu);
       perfUpdateSpeedMenu.addEventListener('click', handlePerformanceSpeedMenuClick);
@@ -19146,6 +19596,7 @@ function analyticsRememberSession(normalized) {
       document.addEventListener('keydown', handlePerformanceSpeedKeydown);
       perfCopy.addEventListener('click', copyPerformanceSnapshot);
       perfClose.addEventListener('click', closePerformancePanel);
+      perfChromeReconnectBtn?.addEventListener('click', reconnectChromeBridge);
       perfTitlebar.addEventListener('pointerdown', startPerformancePanelDrag);
       perfResizeHandles.forEach(handle => handle.addEventListener('pointerdown', startPerformancePanelResize));
       perfProcesses.addEventListener('click', event => {
@@ -19193,6 +19644,7 @@ function analyticsRememberSession(normalized) {
         loadTodoState();
         refreshSessions(false);
         checkBridgeStatus();
+        checkChromeBridgeAndWebUsage({ force: true });
         refreshPluginCatalog({ silent: true });
         scheduleSessionRefresh();
         // Settle the persisted zoom (native webview zoom + matching window size);

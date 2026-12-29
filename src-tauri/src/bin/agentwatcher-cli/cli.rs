@@ -5,6 +5,7 @@
 //   suggest  调外部模型、产生用量（计费类别，宿主可单独收紧授权）
 //   imagegen 调外部模型生图、产生用量（与 suggest 同级计费类别）
 //   gemini   经本机 Chrome CDP 驱动网页端 Gemini，零拷贝传源码与落盘、消耗网页端独立额度
+//   flow     经本机 Chrome CDP 驱动 Google Flow 创意工作室，零拷贝生成图片/视频并落盘、消耗 Flow 点数池
 //   skill    写宿主技能目录（技能分发）
 // 同一动词在不同组里保持同一语义。
 
@@ -83,6 +84,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: GeminiAction,
     },
+    /// 经本机已登录 Chrome 驱动 Google Flow 创意工作室（Nano Banana 3 生图 / Omni & Veo 生视频，零拷贝落盘）
+    Flow {
+        #[command(subcommand)]
+        action: FlowAction,
+    },
 }
 
 #[derive(Debug, Clone, clap::Args)]
@@ -127,6 +133,12 @@ pub enum GeminiAction {
     Status {
         #[command(flatten)]
         chrome: ChromeTargetArgs,
+    },
+    /// 查看网页端 Gemini 本地调用账本：按模型/模式计数、估算吞吐与替主控省下的本地 Token（只读，不消耗额度）
+    Usage {
+        /// 统计最近多少天（默认 7；传 0 查看全历史）
+        #[arg(long = "days", default_value_t = 7)]
+        days: u64,
     },
     /// 纯本地打包目录为 Gemini 可上传的代码分卷包并做凭据泄露预检（不连网、不消耗额度）
     Pack {
@@ -308,6 +320,135 @@ pub enum SuggestAction {
     Prompt {
         /// 会话 ID，支持 codex:<uuid>、codex://threads/<uuid>、zcode:<id>、workbuddy:<id>、opencode:<id>
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FlowAction {
+    /// 建立或复用共享常驻 Chrome CDP 连接（与 gemini connect 共用同一桥接，全机仅需点一次 Chrome「允许」）
+    Connect {
+        /// 等待 Chrome 授权与就绪的超时秒数（默认 60）
+        #[arg(long = "timeout")]
+        timeout: Option<u64>,
+        #[command(flatten)]
+        chrome: ChromeTargetArgs,
+    },
+    /// 断开并关闭共享常驻 Chrome CDP 桥接进程
+    Disconnect,
+    /// 只读检查 Chrome 连通性、Google Flow 登录态、账号索引与剩余点数（不消耗点数）
+    Status {
+        /// 指定 Google 多账号索引（如 1 对应 flow.google.com/u/1/；不给则自动检测已开标签页或读环境变量）
+        #[arg(long = "account")]
+        account: Option<u32>,
+        #[command(flatten)]
+        chrome: ChromeTargetArgs,
+    },
+    /// 查看 Google Flow 官方点数池快照与本地生成账本（只读，不消耗点数）
+    Usage {
+        /// 统计最近多少天（默认 7；传 0 查看全历史）
+        #[arg(long = "days", default_value_t = 7)]
+        days: u64,
+    },
+    /// 经 Google Flow `/image` 生成图片并零拷贝下载到磁盘（支持 Nano Banana 3、最多 14 张参考图、1K/2K/4K）
+    Image {
+        /// 提示词正文；也可改用 --prompt-file（传 - 从 stdin 读取）
+        prompt: Option<String>,
+        /// 从文件读取提示词（传 - 表示从 stdin 读取）
+        #[arg(long = "prompt-file")]
+        prompt_file: Option<String>,
+        /// 参考图（可重复，最多 14 张，经 CDP 零拷贝直传）
+        #[arg(long = "ref")]
+        ref_files: Vec<String>,
+        /// 生图模型：nano-banana-3（默认）/ nano-banana-2.1 / nano-banana-2-lite
+        #[arg(long = "model", default_value = "nano-banana-3")]
+        model: String,
+        /// 宽高比：16:9（默认）/ 9:16 / 1:1 / 3:2 / 4:3 / 5:4 / 2:3 / 3:4 / 4:5 / 21:9 / 4:1 / 8:1 / 1:4 / 1:8
+        #[arg(long = "aspect", default_value = "16:9")]
+        aspect: String,
+        /// 分辨率：1k / 2k（默认）/ 4k（下载时高清重塑）
+        #[arg(long = "resolution", default_value = "2k")]
+        resolution: String,
+        /// 思考等级（可选）：low / medium / high
+        #[arg(long = "think")]
+        think: Option<String>,
+        /// 输出张数（1-4，默认 1，节省点数与时间）
+        #[arg(long = "count", default_value_t = 1)]
+        count: u8,
+        /// 复用既有 Flow 项目 URL 或项目 UUID（不给则新建项目）
+        #[arg(long = "project")]
+        project: Option<String>,
+        /// 指定 Google 多账号索引（如 1 或 2；默认复用已开 Flow 标签页或 AGENTWATCHER_FLOW_ACCOUNT）
+        #[arg(long = "account")]
+        account: Option<u32>,
+        /// 产物落盘路径或目录（多张时自动追加 -1/-2 后缀；缺省落到 %TEMP%/AgentWatcher/web-flow/outputs/）
+        #[arg(long = "out")]
+        out: Option<String>,
+        /// 预估消耗超过此点数时自动中止提交，防止误烧点数
+        #[arg(long = "max-credits")]
+        max_credits: Option<u32>,
+        /// 只预检参数、打开模式并读取预估点数，不真正点击生成（消耗 0 点数）
+        #[arg(long = "dry-run", default_value_t = false)]
+        dry_run: bool,
+        /// 生成总超时秒数（默认 180）
+        #[arg(long = "timeout")]
+        timeout: Option<u64>,
+        /// 结束后保留新建的后台标签页，方便浏览器内继续编辑
+        #[arg(long = "keep-tab", default_value_t = false)]
+        keep_tab: bool,
+        #[command(flatten)]
+        chrome: ChromeTargetArgs,
+    },
+    /// 经 Google Flow `/video` 或 `/animate`（带首尾帧时）生成视频并零拷贝下载 MP4 到磁盘
+    Video {
+        /// 提示词正文；也可改用 --prompt-file（传 - 从 stdin 读取）
+        prompt: Option<String>,
+        /// 从文件读取提示词（传 - 表示从 stdin 读取）
+        #[arg(long = "prompt-file")]
+        prompt_file: Option<String>,
+        /// 首帧图片路径（设置后自动切到 `/animate` 首尾帧模式）
+        #[arg(long = "first-frame")]
+        first_frame: Option<String>,
+        /// 尾帧图片路径（设置后自动切到 `/animate` 首尾帧模式）
+        #[arg(long = "last-frame")]
+        last_frame: Option<String>,
+        /// 参考素材（可重复，用于 `/video` Ingredients 模式，不可与首尾帧同用）
+        #[arg(long = "ref")]
+        ref_files: Vec<String>,
+        /// 视频模型：omni（默认 Omni 1.2 Flash）/ veo-lite（Veo 3.1 - Lite）/ veo-lite-low
+        #[arg(long = "model", default_value = "omni")]
+        model: String,
+        /// 宽高比：16:9（默认）/ 9:16
+        #[arg(long = "aspect", default_value = "16:9")]
+        aspect: String,
+        /// 分辨率：360p / 720p（默认）/ 1080p / 4k
+        #[arg(long = "resolution", default_value = "720p")]
+        resolution: String,
+        /// 输出条数（1-4，默认 1，避免 Flow 默认 x2 双倍扣点数）
+        #[arg(long = "count", default_value_t = 1)]
+        count: u8,
+        /// 复用既有 Flow 项目 URL 或项目 UUID（不给则新建项目）
+        #[arg(long = "project")]
+        project: Option<String>,
+        /// 指定 Google 多账号索引（如 1 或 2；默认复用已开 Flow 标签页或 AGENTWATCHER_FLOW_ACCOUNT）
+        #[arg(long = "account")]
+        account: Option<u32>,
+        /// 产物落盘路径或目录（缺省落到 %TEMP%/AgentWatcher/web-flow/outputs/）
+        #[arg(long = "out")]
+        out: Option<String>,
+        /// 预估消耗超过此点数时自动中止提交，防止误烧点数
+        #[arg(long = "max-credits")]
+        max_credits: Option<u32>,
+        /// 只预检参数、打开模式并读取预估点数，不真正点击生成（消耗 0 点数）
+        #[arg(long = "dry-run", default_value_t = false)]
+        dry_run: bool,
+        /// 生成总超时秒数（默认 420）
+        #[arg(long = "timeout")]
+        timeout: Option<u64>,
+        /// 结束后保留新建的后台标签页，方便浏览器内继续编辑
+        #[arg(long = "keep-tab", default_value_t = false)]
+        keep_tab: bool,
+        #[command(flatten)]
+        chrome: ChromeTargetArgs,
     },
 }
 

@@ -1,7 +1,7 @@
 //! Cross-platform Chrome DevTools endpoint discovery (Windows / macOS / Linux).
 //! Mirrors Chromium's official `DevToolsActivePort` discovery used by `chrome-devtools-mcp`.
 
-use crate::web_gemini::{ChromeChannel, ChromeTargetOptions, WebGeminiError};
+use crate::web_chrome::{ChromeChannel, ChromeTargetOptions, WebChromeError};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -18,10 +18,21 @@ pub struct ResolvedChromeEndpoint {
     pub source: String,
 }
 
+pub fn focus_channel_for_source(
+    source: &str,
+    channel: Option<ChromeChannel>,
+) -> Option<ChromeChannel> {
+    if source.starts_with("devtools-active-port:") || source.starts_with("user-data-dir:") {
+        Some(channel.unwrap_or(ChromeChannel::Stable))
+    } else {
+        None
+    }
+}
+
 /// Resolve the WebSocket URL of a running local Chrome remote-debugging instance.
 pub fn resolve_chrome_endpoint(
     options: &ChromeTargetOptions,
-) -> Result<ResolvedChromeEndpoint, WebGeminiError> {
+) -> Result<ResolvedChromeEndpoint, WebChromeError> {
     if let Some(ws) = clean_opt(options.ws_endpoint.as_deref())
         .or_else(|| env::var("AGENTWATCHER_CHROME_WS").ok().and_then(clean_owned))
     {
@@ -53,7 +64,7 @@ pub fn resolve_chrome_endpoint(
 
     let channel = options.channel.unwrap_or(ChromeChannel::Stable);
     let candidates = default_user_data_dirs(channel);
-    let mut last_permission_err: Option<WebGeminiError> = None;
+    let mut last_permission_err: Option<WebChromeError> = None;
 
     for dir in &candidates {
         match read_devtools_active_port(dir) {
@@ -63,7 +74,7 @@ pub fn resolve_chrome_endpoint(
                     source: format!("devtools-active-port:{}", dir.display()),
                 });
             }
-            Err(err @ WebGeminiError::PermissionDenied { .. }) => {
+            Err(err @ WebChromeError::PermissionDenied { .. }) => {
                 last_permission_err = Some(err);
             }
             Err(_) => continue,
@@ -87,7 +98,7 @@ pub fn resolve_chrome_endpoint(
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    Err(WebGeminiError::ChromeUnavailable {
+    Err(WebChromeError::ChromeUnavailable {
         detail: format!(
             "未发现已开启远程调试的 Chrome 实例（已检查：{searched} 与 http://127.0.0.1:9222）。\
 请在 Chrome 地址栏打开 chrome://inspect/#remote-debugging 并勾选开启远程调试，或使用 --browser-url / --ws-endpoint 指定端点。"
@@ -95,26 +106,26 @@ pub fn resolve_chrome_endpoint(
     })
 }
 
-pub fn parse_devtools_active_port(content: &str) -> Result<String, WebGeminiError> {
+pub fn parse_devtools_active_port(content: &str) -> Result<String, WebChromeError> {
     let mut lines = content
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty());
-    let raw_port = lines.next().ok_or_else(|| WebGeminiError::ChromeUnavailable {
+    let raw_port = lines.next().ok_or_else(|| WebChromeError::ChromeUnavailable {
         detail: "DevToolsActivePort 文件为空".to_string(),
     })?;
-    let raw_path = lines.next().ok_or_else(|| WebGeminiError::ChromeUnavailable {
+    let raw_path = lines.next().ok_or_else(|| WebChromeError::ChromeUnavailable {
         detail: "DevToolsActivePort 缺少 WebSocket 路径行".to_string(),
     })?;
     let port: u16 = raw_port
         .parse()
         .ok()
         .filter(|p| *p > 0)
-        .ok_or_else(|| WebGeminiError::ChromeUnavailable {
+        .ok_or_else(|| WebChromeError::ChromeUnavailable {
             detail: format!("DevToolsActivePort 端口无效：{raw_port}"),
         })?;
     if !raw_path.starts_with('/') {
-        return Err(WebGeminiError::ChromeUnavailable {
+        return Err(WebChromeError::ChromeUnavailable {
             detail: format!("DevToolsActivePort 路径无效：{raw_path}"),
         });
     }
@@ -125,25 +136,25 @@ pub fn parse_devtools_active_port(content: &str) -> Result<String, WebGeminiErro
 pub fn parse_authority_host_port(
     authority: &str,
     default_port: u16,
-) -> Result<(String, u16), WebGeminiError> {
+) -> Result<(String, u16), WebChromeError> {
     let trimmed = authority.trim();
     if trimmed.is_empty() {
-        return Err(WebGeminiError::InvalidArgument(
+        return Err(WebChromeError::InvalidArgument(
             "URL 缺少主机名".to_string(),
         ));
     }
     if let Some(rest) = trimmed.strip_prefix('[') {
         let (ipv6, after) = rest.split_once(']').ok_or_else(|| {
-            WebGeminiError::InvalidArgument(format!("IPv6 主机格式无效：{authority}"))
+            WebChromeError::InvalidArgument(format!("IPv6 主机格式无效：{authority}"))
         })?;
         let port = if let Some(p) = after.strip_prefix(':') {
             p.parse::<u16>().map_err(|_| {
-                WebGeminiError::InvalidArgument(format!("无效端口：{authority}"))
+                WebChromeError::InvalidArgument(format!("无效端口：{authority}"))
             })?
         } else if after.is_empty() {
             default_port
         } else {
-            return Err(WebGeminiError::InvalidArgument(format!(
+            return Err(WebChromeError::InvalidArgument(format!(
                 "IPv6 地址后缀无效：{authority}"
             )));
         };
@@ -152,14 +163,14 @@ pub fn parse_authority_host_port(
     let (host, port) = match trimmed.rsplit_once(':') {
         Some((h, p)) => {
             let port = p.parse::<u16>().map_err(|_| {
-                WebGeminiError::InvalidArgument(format!("无效端口：{authority}"))
+                WebChromeError::InvalidArgument(format!("无效端口：{authority}"))
             })?;
             (h.to_string(), port)
         }
         None => (trimmed.to_string(), default_port),
     };
     if host.is_empty() {
-        return Err(WebGeminiError::InvalidArgument(format!(
+        return Err(WebChromeError::InvalidArgument(format!(
             "URL 缺少主机名：{authority}"
         )));
     }
@@ -167,23 +178,23 @@ pub fn parse_authority_host_port(
 }
 
 /// Resolve host:port into a concrete `SocketAddr`, normalizing `localhost` to `127.0.0.1`.
-pub fn resolve_socket_addr(host: &str, port: u16) -> Result<SocketAddr, WebGeminiError> {
+pub fn resolve_socket_addr(host: &str, port: u16) -> Result<SocketAddr, WebChromeError> {
     let normalized = if host.eq_ignore_ascii_case("localhost") {
         "127.0.0.1"
     } else {
         host
     };
     let mut addrs = format!("{normalized}:{port}").to_socket_addrs().map_err(|err| {
-        WebGeminiError::ChromeUnavailable {
+        WebChromeError::ChromeUnavailable {
             detail: format!("无法解析地址 {host}:{port}：{err}"),
         }
     })?;
-    addrs.next().ok_or_else(|| WebGeminiError::ChromeUnavailable {
+    addrs.next().ok_or_else(|| WebChromeError::ChromeUnavailable {
         detail: format!("地址 {host}:{port} 无可用套接字"),
     })
 }
 
-fn read_devtools_active_port(user_data_dir: &Path) -> Result<String, WebGeminiError> {
+fn read_devtools_active_port(user_data_dir: &Path) -> Result<String, WebChromeError> {
     let port_file = user_data_dir.join("DevToolsActivePort");
     match fs::read_to_string(&port_file) {
         Ok(content) => parse_devtools_active_port(&content),
@@ -193,19 +204,19 @@ fn read_devtools_active_port(user_data_dir: &Path) -> Result<String, WebGeminiEr
             } else {
                 "读取 Chrome DevToolsActivePort 权限不足，请确认当前用户可读该 Chrome 配置目录。"
             };
-            Err(WebGeminiError::PermissionDenied {
+            Err(WebChromeError::PermissionDenied {
                 detail: format!("{} ({hint})", port_file.display()),
             })
         }
-        Err(err) => Err(WebGeminiError::ChromeUnavailable {
+        Err(err) => Err(WebChromeError::ChromeUnavailable {
             detail: format!("无法读取 {}：{err}", port_file.display()),
         }),
     }
 }
 
-fn validate_ws_url(ws: &str) -> Result<(), WebGeminiError> {
+fn validate_ws_url(ws: &str) -> Result<(), WebChromeError> {
     if !(ws.starts_with("ws://") || ws.starts_with("wss://")) {
-        return Err(WebGeminiError::InvalidArgument(format!(
+        return Err(WebChromeError::InvalidArgument(format!(
             "无效的 WebSocket 端点（必须以 ws:// 或 wss:// 开头）：{ws}"
         )));
     }
@@ -213,24 +224,24 @@ fn validate_ws_url(ws: &str) -> Result<(), WebGeminiError> {
 }
 
 /// Minimal loopback HTTP/1.1 GET `<browser_url>/json/version` to discover `webSocketDebuggerUrl`.
-fn fetch_ws_from_browser_url(browser_url: &str) -> Result<String, WebGeminiError> {
+fn fetch_ws_from_browser_url(browser_url: &str) -> Result<String, WebChromeError> {
     let trimmed = browser_url.trim().trim_end_matches('/');
     let rest = trimmed.strip_prefix("http://").ok_or_else(|| {
-        WebGeminiError::InvalidArgument(format!(
+        WebChromeError::InvalidArgument(format!(
             "--browser-url 仅支持本机 http:// 地址：{browser_url}"
         ))
     })?;
     let authority = rest.split('/').next().unwrap_or("");
     let (host, port) = parse_authority_host_port(authority, 80)?;
     if host != "127.0.0.1" && !host.eq_ignore_ascii_case("localhost") && host != "[::1]" {
-        return Err(WebGeminiError::InvalidArgument(format!(
+        return Err(WebChromeError::InvalidArgument(format!(
             "出于安全限制，--browser-url 仅允许回环地址（127.0.0.1 / localhost / [::1]），收到：{host}"
         )));
     }
 
     let addr = resolve_socket_addr(&host, port)?;
     let mut stream = TcpStream::connect_timeout(&addr, HTTP_PROBE_TIMEOUT).map_err(|err| {
-        WebGeminiError::ChromeUnavailable {
+        WebChromeError::ChromeUnavailable {
             detail: format!("连接 {trimmed}/json/version 失败：{err}"),
         }
     })?;
@@ -242,7 +253,7 @@ fn fetch_ws_from_browser_url(browser_url: &str) -> Result<String, WebGeminiError
     );
     stream
         .write_all(request.as_bytes())
-        .map_err(|err| WebGeminiError::ChromeUnavailable {
+        .map_err(|err| WebChromeError::ChromeUnavailable {
             detail: format!("发送 /json/version 请求失败：{err}"),
         })?;
 
@@ -250,7 +261,7 @@ fn fetch_ws_from_browser_url(browser_url: &str) -> Result<String, WebGeminiError
     stream
         .take(256 * 1024)
         .read_to_end(&mut raw)
-        .map_err(|err| WebGeminiError::ChromeUnavailable {
+        .map_err(|err| WebChromeError::ChromeUnavailable {
             detail: format!("读取 /json/version 响应失败：{err}"),
         })?;
 
@@ -260,7 +271,7 @@ fn fetch_ws_from_browser_url(browser_url: &str) -> Result<String, WebGeminiError
         .or_else(|| text.split_once("\n\n"))
         .map(|(_, b)| b.trim())
         .unwrap_or("");
-    let json: Value = serde_json::from_str(body).map_err(|err| WebGeminiError::ChromeUnavailable {
+    let json: Value = serde_json::from_str(body).map_err(|err| WebChromeError::ChromeUnavailable {
         detail: format!("解析 {trimmed}/json/version JSON 失败：{err}"),
     })?;
     let ws = json
@@ -268,7 +279,7 @@ fn fetch_ws_from_browser_url(browser_url: &str) -> Result<String, WebGeminiError
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| WebGeminiError::ChromeUnavailable {
+        .ok_or_else(|| WebChromeError::ChromeUnavailable {
             detail: format!("{trimmed}/json/version 缺少 webSocketDebuggerUrl"),
         })?;
     Ok(ws.to_string())
@@ -389,7 +400,6 @@ fn bring_chrome_to_foreground_os(_channel: ChromeChannel) -> bool {
     }
 
     struct SearchState {
-        // Prefer visible titled Chrome browser window (top-most in Z-order).
         browser_hwnd: HWND,
         fallback_hwnd: HWND,
     }
@@ -415,7 +425,7 @@ fn bring_chrome_to_foreground_os(_channel: ChromeChannel) -> bool {
         }
         if GetWindowTextLengthW(hwnd) > 0 {
             state.browser_hwnd = hwnd;
-            return 0; // Found top-most visible Chrome window in Z-order.
+            return 0;
         }
         if state.fallback_hwnd.is_null() {
             state.fallback_hwnd = hwnd;
@@ -444,8 +454,6 @@ fn bring_chrome_to_foreground_os(_channel: ChromeChannel) -> bool {
             let _ = ShowWindow(target, SW_SHOW);
         }
 
-        // Attach to current foreground thread briefly so Windows allows foreground handoff
-        // even when invoked from a detached background bridge or terminal process.
         let fg = GetForegroundWindow();
         let fg_tid = if !fg.is_null() {
             GetWindowThreadProcessId(fg, std::ptr::null_mut())
@@ -454,11 +462,11 @@ fn bring_chrome_to_foreground_os(_channel: ChromeChannel) -> bool {
         };
         let target_tid = GetWindowThreadProcessId(target, std::ptr::null_mut());
         let cur_tid = GetCurrentThreadId();
-        let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
         let attached_target =
             target_tid != 0 && target_tid != cur_tid && AttachThreadInput(cur_tid, target_tid, 1) != 0;
 
-        // Momentary TOPMOST -> NOTOPMOST nudge guarantees visibility above always-on-top/IDE windows.
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
         let _ = SetWindowPos(target, HWND_TOPMOST, 0, 0, 0, 0, flags);
         let _ = SetWindowPos(target, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
@@ -523,7 +531,7 @@ mod tests {
     #[test]
     fn rejects_non_loopback_browser_url() {
         let err = fetch_ws_from_browser_url("http://192.168.1.50:9222").unwrap_err();
-        assert!(matches!(err, WebGeminiError::InvalidArgument(_)));
+        assert!(matches!(err, WebChromeError::InvalidArgument(_)));
     }
 
     #[test]

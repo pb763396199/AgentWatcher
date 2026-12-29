@@ -2,10 +2,15 @@
 
 use crate::cli::ChromeTargetArgs;
 use crate::output;
+use agentwatcher_lib::web_chrome::bridge as web_chrome_bridge;
+use agentwatcher_lib::web_flow::{
+    web_flow_image, web_flow_status, web_flow_video, FlowImageModel, FlowImageRequest,
+    FlowImageResolution, FlowMediaResult, FlowThinkLevel, FlowVideoModel, FlowVideoRequest,
+    FlowVideoResolution,
+};
 use agentwatcher_lib::web_gemini::{
-    bridge as web_gemini_bridge, web_gemini_ask, web_gemini_pack_dir, web_gemini_status,
-    ChromeChannel, ChromeTargetOptions, PackDirOptions, WebGeminiAskRequest, WebGeminiMode,
-    WebGeminiModel, WebGeminiThink,
+    web_gemini_ask, web_gemini_pack_dir, web_gemini_status, ChromeChannel, ChromeTargetOptions,
+    PackDirOptions, WebGeminiAskRequest, WebGeminiMode, WebGeminiModel, WebGeminiThink,
 };
 use agentwatcher_lib::{
     codex_session_key, generate_suggestion_for_session_with, lookup_session_full_history,
@@ -644,11 +649,27 @@ fn build_chrome_target(command: &str, args: &ChromeTargetArgs) -> ChromeTargetOp
 }
 
 pub fn gemini_connect(timeout: Option<u64>, chrome: &ChromeTargetArgs) {
-    let target = build_chrome_target("gemini connect", chrome);
-    match web_gemini_bridge::connect_bridge(&target, timeout) {
+    chrome_bridge_connect("gemini connect", timeout, chrome);
+}
+
+pub fn gemini_disconnect() {
+    chrome_bridge_disconnect("gemini disconnect");
+}
+
+pub fn flow_connect(timeout: Option<u64>, chrome: &ChromeTargetArgs) {
+    chrome_bridge_connect("flow connect", timeout, chrome);
+}
+
+pub fn flow_disconnect() {
+    chrome_bridge_disconnect("flow disconnect");
+}
+
+fn chrome_bridge_connect(command: &str, timeout: Option<u64>, chrome: &ChromeTargetArgs) {
+    let target = build_chrome_target(command, chrome);
+    match web_chrome_bridge::connect_bridge(&target, timeout) {
         Ok(res) => {
             let human = format!(
-                "Chrome 桥接已就绪（pid={}，端口 {}，{}，{}，已检测 {} 个 Gemini 标签页）\n",
+                "Chrome 共享桥接已就绪（pid={}，端口 {}，{}，{}，Gemini 标签页 {} 个，Flow 标签页 {} 个）\n",
                 res.pid,
                 res.port,
                 if res.already_running {
@@ -657,30 +678,31 @@ pub fn gemini_connect(timeout: Option<u64>, chrome: &ChromeTargetArgs) {
                     "新建常驻连接"
                 },
                 res.chrome_version.as_deref().unwrap_or("unknown"),
-                res.gemini_tab_count
+                res.gemini_tab_count,
+                res.flow_tab_count
             );
             let data = serde_json::to_value(&res).expect("connect result serializes");
-            output::finish_success("gemini connect", data, Some(human));
+            output::finish_success(command, data, Some(human));
         }
-        Err(err) => output::finish_failure("gemini connect", err.code(), err.message()),
+        Err(err) => output::finish_failure(command, err.code(), err.message()),
     }
 }
 
-pub fn gemini_disconnect() {
-    match web_gemini_bridge::disconnect_bridge() {
+fn chrome_bridge_disconnect(command: &str) {
+    match web_chrome_bridge::disconnect_bridge() {
         Ok(res) => {
             let human = if res.was_running {
                 format!(
-                    "已断开 Chrome 常驻桥接（pid={}）\n",
+                    "已断开 Chrome 共享常驻桥接（pid={}）\n",
                     res.pid.map(|p| p.to_string()).unwrap_or_default()
                 )
             } else {
-                "Chrome 常驻桥接未在运行\n".to_string()
+                "Chrome 共享常驻桥接未在运行\n".to_string()
             };
             let data = serde_json::to_value(&res).expect("disconnect result serializes");
-            output::finish_success("gemini disconnect", data, Some(human));
+            output::finish_success(command, data, Some(human));
         }
-        Err(err) => output::finish_failure("gemini disconnect", err.code(), err.message()),
+        Err(err) => output::finish_failure(command, err.code(), err.message()),
     }
 }
 
@@ -691,7 +713,7 @@ pub fn gemini_bridge_daemon(
 ) {
     let target = build_chrome_target("gemini bridge", chrome);
     let ready = ready_file.map(PathBuf::from);
-    if web_gemini_bridge::run_bridge_daemon(&target, ready.as_deref(), timeout).is_err() {
+    if web_chrome_bridge::run_bridge_daemon(&target, ready.as_deref(), timeout).is_err() {
         std::process::exit(1);
     }
 }
@@ -721,6 +743,53 @@ pub fn gemini_status(chrome: &ChromeTargetArgs) {
         }
         Err(err) => output::finish_failure("gemini status", err.code(), err.message()),
     }
+}
+
+pub fn gemini_usage(days: u64) {
+    let summary = agentwatcher_lib::web_chrome::ledger::summarize_usage(Some("gemini-web"), days);
+    let window_label = if days == 0 {
+        "全历史".to_string()
+    } else {
+        format!("最近 {days} 天")
+    };
+    let mut human = format!(
+        "Gemini 网页端用量账本（{window_label}）：共 {} 次（成功 {}，失败 {}）\n",
+        summary.gemini.total_requests, summary.gemini.succeeded, summary.gemini.failed
+    );
+    if !summary.gemini.by_model.is_empty() {
+        let models: Vec<String> = summary
+            .gemini
+            .by_model
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        human.push_str(&format!("模型分布：{}\n", models.join(" / ")));
+    }
+    if !summary.gemini.by_mode.is_empty() {
+        let modes: Vec<String> = summary
+            .gemini
+            .by_mode
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        human.push_str(&format!("模式分布：{}\n", modes.join(" / ")));
+    }
+    human.push_str(&format!(
+        "吞吐估算：上传 {} 字节，产出 {} 字，估算输入 {} tokens，估算输出 {} tokens，替主控省下约 {} 本地 tokens\n",
+        summary.gemini.uploaded_bytes,
+        summary.gemini.output_chars,
+        summary.gemini.estimated_input_tokens,
+        summary.gemini.estimated_output_tokens,
+        summary.gemini.estimated_saved_local_tokens
+    ));
+    if let Some(ref gq) = summary.quota.gemini {
+        if let Some(ref warn) = gq.last_limit_warning {
+            human.push_str(&format!("最近限额提醒：{warn}\n"));
+        }
+    }
+    human.push_str(&format!("说明：{}\n", summary.gemini.quota_note));
+    let data = serde_json::to_value(&summary).expect("gemini usage serializes");
+    output::finish_success("gemini usage", data, Some(human));
 }
 
 pub fn gemini_pack(
@@ -756,10 +825,14 @@ pub fn gemini_pack(
     }
 }
 
-pub fn gemini_ask(args: GeminiAskCliArgs) {
-    let prompt_text = match (args.prompt.as_deref(), args.prompt_file.as_deref()) {
+fn resolve_prompt_input(
+    command: &str,
+    prompt: Option<&str>,
+    prompt_file: Option<&str>,
+) -> String {
+    let prompt_text = match (prompt, prompt_file) {
         (Some(_), Some(_)) => output::finish_failure(
-            "gemini ask",
+            command,
             "invalid_argument",
             "位置参数 prompt 与 --prompt-file 不能同时提供，请二选一".to_string(),
         ),
@@ -768,7 +841,7 @@ pub fn gemini_ask(args: GeminiAskCliArgs) {
             let mut buf = String::new();
             if let Err(err) = std::io::stdin().read_to_string(&mut buf) {
                 output::finish_failure(
-                    "gemini ask",
+                    command,
                     "io_error",
                     format!("从 stdin 读取提示词失败：{err}"),
                 );
@@ -778,25 +851,33 @@ pub fn gemini_ask(args: GeminiAskCliArgs) {
         (None, Some(path)) => match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) => output::finish_failure(
-                "gemini ask",
+                command,
                 "invalid_argument",
                 format!("读取 --prompt-file ({path}) 失败：{err}"),
             ),
         },
         (None, None) => output::finish_failure(
-            "gemini ask",
+            command,
             "invalid_argument",
             "缺少提示词：请传入位置参数 prompt 或指定 --prompt-file <路径或->".to_string(),
         ),
     };
-
     if prompt_text.trim().is_empty() {
         output::finish_failure(
-            "gemini ask",
+            command,
             "invalid_argument",
             "提示词为空：请提供非空提示词".to_string(),
         );
     }
+    prompt_text
+}
+
+pub fn gemini_ask(args: GeminiAskCliArgs) {
+    let prompt_text = resolve_prompt_input(
+        "gemini ask",
+        args.prompt.as_deref(),
+        args.prompt_file.as_deref(),
+    );
 
     let model = match WebGeminiModel::parse(&args.model) {
         Ok(m) => m,
@@ -861,6 +942,277 @@ pub fn gemini_ask(args: GeminiAskCliArgs) {
         }
         Err(err) => output::finish_failure("gemini ask", err.code(), err.message()),
     }
+}
+
+pub struct FlowImageCliArgs {
+    pub prompt: Option<String>,
+    pub prompt_file: Option<String>,
+    pub refs: Vec<String>,
+    pub model: String,
+    pub aspect: String,
+    pub resolution: String,
+    pub think: Option<String>,
+    pub count: u8,
+    pub project: Option<String>,
+    pub account: Option<u32>,
+    pub out: Option<String>,
+    pub max_credits: Option<u32>,
+    pub dry_run: bool,
+    pub timeout: Option<u64>,
+    pub keep_tab: bool,
+    pub chrome: ChromeTargetArgs,
+}
+
+pub struct FlowVideoCliArgs {
+    pub prompt: Option<String>,
+    pub prompt_file: Option<String>,
+    pub first_frame: Option<String>,
+    pub last_frame: Option<String>,
+    pub refs: Vec<String>,
+    pub model: String,
+    pub aspect: String,
+    pub resolution: String,
+    pub count: u8,
+    pub project: Option<String>,
+    pub account: Option<u32>,
+    pub out: Option<String>,
+    pub max_credits: Option<u32>,
+    pub dry_run: bool,
+    pub timeout: Option<u64>,
+    pub keep_tab: bool,
+    pub chrome: ChromeTargetArgs,
+}
+
+pub fn flow_status(account: Option<u32>, chrome: &ChromeTargetArgs) {
+    let target = build_chrome_target("flow status", chrome);
+    match web_flow_status(&target, account) {
+        Ok(status) => {
+            let mut human = format!(
+                "Chrome 已连通（{}，{}），首选账号 /u/{}/，检测到 {} 个 Google Flow 标签页\n",
+                status.chrome_version.as_deref().unwrap_or("unknown"),
+                status.endpoint_source,
+                status
+                    .preferred_account
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "auto".to_string()),
+                status.flow_tabs.len()
+            );
+            if let Some(ref default_proj) = status.default_project_url {
+                human.push_str(&format!("默认复用项目：{default_proj}\n"));
+            }
+            if let Some(ref q) = status.cached_quota {
+                let credits = q
+                    .credits_remaining
+                    .map(|c| format!("{c} 点数"))
+                    .unwrap_or_else(|| "未知".to_string());
+                let reset = q.credits_reset_text.as_deref().unwrap_or("-");
+                human.push_str(&format!(
+                    "官方点数快照：[{} | {} | {}]\n",
+                    q.plan_tier.as_deref().unwrap_or("-"),
+                    credits,
+                    reset
+                ));
+            }
+            for tab in &status.flow_tabs {
+                let credits = tab
+                    .credits_remaining
+                    .map(|c| format!("{c} credits"))
+                    .unwrap_or_else(|| "-".to_string());
+                human.push_str(&format!(
+                    "- [{} | {}] {} | loggedIn={} | generating={} | {}\n",
+                    tab.plan_tier.as_deref().unwrap_or("-"),
+                    credits,
+                    tab.url,
+                    tab.logged_in,
+                    tab.is_generating,
+                    tab.title
+                ));
+            }
+            let data = serde_json::to_value(&status).expect("flow status serializes");
+            output::finish_success("flow status", data, Some(human));
+        }
+        Err(err) => output::finish_failure("flow status", err.code(), err.message()),
+    }
+}
+
+pub fn flow_usage(days: u64) {
+    let summary = agentwatcher_lib::web_chrome::ledger::summarize_usage(Some("google-flow"), days);
+    let window_label = if days == 0 {
+        "全历史".to_string()
+    } else {
+        format!("最近 {days} 天")
+    };
+    let mut human = format!(
+        "Google Flow 用量与点数账本（{window_label}）：共 {} 次（成功 {}，失败 {}）\n",
+        summary.flow.total_requests, summary.flow.succeeded, summary.flow.failed
+    );
+    if let Some(ref fq) = summary.quota.flow {
+        let credits = fq
+            .credits_remaining
+            .map(|c| format!("{c} 点数"))
+            .unwrap_or_else(|| "未知".to_string());
+        let reset = fq.credits_reset_text.as_deref().unwrap_or("-");
+        human.push_str(&format!(
+            "官方点数池快照：套餐 {} | 剩余 {} | {}\n",
+            fq.plan_tier.as_deref().unwrap_or("-"),
+            credits,
+            reset
+        ));
+    } else {
+        human.push_str("官方点数池快照：尚无记录（先跑一次 flow status 或在 Flow 项目页生成一次即可捕获精确剩余点数）\n");
+    }
+    human.push_str(&format!(
+        "产出汇总：图片 {} 张，视频 {} 条，0 点数免费生成 {} 次，预估消耗 {} 点数，实测净扣 {} 点数，总落盘 {} 字节\n",
+        summary.flow.image_outputs,
+        summary.flow.video_outputs,
+        summary.flow.zero_credit_runs,
+        summary.flow.estimated_credits_spent,
+        summary.flow.measured_credits_delta,
+        summary.flow.total_output_bytes
+    ));
+    if !summary.flow.by_model.is_empty() {
+        let models: Vec<String> = summary
+            .flow
+            .by_model
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        human.push_str(&format!("模型分布：{}\n", models.join(" / ")));
+    }
+    let data = serde_json::to_value(&summary).expect("flow usage serializes");
+    output::finish_success("flow usage", data, Some(human));
+}
+
+pub fn flow_image(args: FlowImageCliArgs) {
+    let prompt_text = resolve_prompt_input(
+        "flow image",
+        args.prompt.as_deref(),
+        args.prompt_file.as_deref(),
+    );
+    let model = match FlowImageModel::parse(&args.model) {
+        Ok(m) => m,
+        Err(err) => output::finish_failure("flow image", err.code(), err.message()),
+    };
+    let resolution = match FlowImageResolution::parse(&args.resolution) {
+        Ok(r) => r,
+        Err(err) => output::finish_failure("flow image", err.code(), err.message()),
+    };
+    let think = match args.think.as_deref() {
+        Some(raw) => match FlowThinkLevel::parse(raw) {
+            Ok(t) => Some(t),
+            Err(err) => output::finish_failure("flow image", err.code(), err.message()),
+        },
+        None => None,
+    };
+    let chrome = build_chrome_target("flow image", &args.chrome);
+
+    let request = FlowImageRequest {
+        prompt: prompt_text,
+        refs: args.refs.into_iter().map(PathBuf::from).collect(),
+        model,
+        aspect: args.aspect,
+        resolution,
+        think,
+        count: args.count,
+        project: args.project,
+        account: args.account,
+        out: args.out.map(PathBuf::from),
+        max_credits: args.max_credits,
+        dry_run: args.dry_run,
+        timeout_secs: args.timeout,
+        keep_tab: args.keep_tab,
+        chrome,
+    };
+
+    match web_flow_image(&request) {
+        Ok(result) => finish_flow_media_success("flow image", &result),
+        Err(err) => output::finish_failure("flow image", err.code(), err.message()),
+    }
+}
+
+pub fn flow_video(args: FlowVideoCliArgs) {
+    let prompt_text = resolve_prompt_input(
+        "flow video",
+        args.prompt.as_deref(),
+        args.prompt_file.as_deref(),
+    );
+    let model = match FlowVideoModel::parse(&args.model) {
+        Ok(m) => m,
+        Err(err) => output::finish_failure("flow video", err.code(), err.message()),
+    };
+    let resolution = match FlowVideoResolution::parse(&args.resolution) {
+        Ok(r) => r,
+        Err(err) => output::finish_failure("flow video", err.code(), err.message()),
+    };
+    let chrome = build_chrome_target("flow video", &args.chrome);
+
+    let request = FlowVideoRequest {
+        prompt: prompt_text,
+        first_frame: args.first_frame.map(PathBuf::from),
+        last_frame: args.last_frame.map(PathBuf::from),
+        refs: args.refs.into_iter().map(PathBuf::from).collect(),
+        model,
+        aspect: args.aspect,
+        resolution,
+        count: args.count,
+        project: args.project,
+        account: args.account,
+        out: args.out.map(PathBuf::from),
+        max_credits: args.max_credits,
+        dry_run: args.dry_run,
+        timeout_secs: args.timeout,
+        keep_tab: args.keep_tab,
+        chrome,
+    };
+
+    match web_flow_video(&request) {
+        Ok(result) => finish_flow_media_success("flow video", &result),
+        Err(err) => output::finish_failure("flow video", err.code(), err.message()),
+    }
+}
+
+fn finish_flow_media_success(command: &str, result: &FlowMediaResult) {
+    let credits_str = result
+        .estimated_credits
+        .map(|c| format!("{c} 点数"))
+        .unwrap_or_else(|| "未知点数".to_string());
+    let mut human = if result.dry_run {
+        format!(
+            "[dry-run] Google Flow {} ({}) 预检通过：模型 {}，{} / {} / x{}，预估消耗 {}\n项目：{}\n",
+            result.mode,
+            result.kind,
+            result.model,
+            result.aspect,
+            result.resolution,
+            result.count,
+            credits_str,
+            result.project_url
+        )
+    } else {
+        let remaining_suffix = match (result.credits_remaining, result.credits_delta) {
+            (Some(rem), Some(delta)) => format!("，实测扣 {delta} 点 / 剩余 {rem} 点"),
+            (Some(rem), None) => format!("，剩余 {rem} 点"),
+            _ => String::new(),
+        };
+        format!(
+            "Google Flow {} 已落盘 {} 个文件（模型 {}，{} / {}，预估 {}{}，耗时 {} ms）\n项目：{}\n",
+            result.mode,
+            result.output_paths.len(),
+            result.model,
+            result.aspect,
+            result.resolution,
+            credits_str,
+            remaining_suffix,
+            result.elapsed_ms,
+            result.project_url
+        )
+    };
+    for (idx, p) in result.output_paths.iter().enumerate() {
+        let size = result.byte_sizes.get(idx).copied().unwrap_or(0);
+        human.push_str(&format!("- {} ({size} bytes)\n", p.display()));
+    }
+    let data = serde_json::to_value(result).expect("flow media result serializes");
+    output::finish_success(command, data, Some(human));
 }
 
 #[cfg(test)]

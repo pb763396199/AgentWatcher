@@ -37,6 +37,8 @@ struct MockChromeServer {
     http_url: Option<String>,
     stop: Arc<AtomicBool>,
     uploaded_files: Arc<Mutex<Vec<String>>>,
+    created_targets: Arc<Mutex<Vec<String>>>,
+    navigated_urls: Arc<Mutex<Vec<String>>>,
     closed_targets: Arc<Mutex<Vec<String>>>,
     stop_clicked: Arc<AtomicBool>,
 }
@@ -48,6 +50,8 @@ impl MockChromeServer {
         let ws_url = format!("ws://127.0.0.1:{ws_port}/devtools/browser/mock-test");
         let stop = Arc::new(AtomicBool::new(false));
         let uploaded_files = Arc::new(Mutex::new(Vec::new()));
+        let created_targets = Arc::new(Mutex::new(Vec::new()));
+        let navigated_urls = Arc::new(Mutex::new(Vec::new()));
         let closed_targets = Arc::new(Mutex::new(Vec::new()));
         let stop_clicked = Arc::new(AtomicBool::new(false));
 
@@ -85,6 +89,8 @@ impl MockChromeServer {
 
         let stop_ws = stop.clone();
         let uploaded_clone = uploaded_files.clone();
+        let created_clone = created_targets.clone();
+        let nav_clone = navigated_urls.clone();
         let closed_clone = closed_targets.clone();
         let stop_clicked_clone = stop_clicked.clone();
         let _ = ws_listener.set_nonblocking(true);
@@ -95,11 +101,15 @@ impl MockChromeServer {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
                         let uploaded = uploaded_clone.clone();
+                        let created = created_clone.clone();
+                        let nav = nav_clone.clone();
                         let closed = closed_clone.clone();
                         let sc = stop_clicked_clone.clone();
                         let stop_conn = stop_ws.clone();
                         thread::spawn(move || {
-                            serve_cdp_connection(stream, scenario, uploaded, closed, sc, stop_conn);
+                            serve_cdp_connection(
+                                stream, scenario, uploaded, created, nav, closed, sc, stop_conn,
+                            );
                         });
                     }
                     Err(_) => thread::sleep(Duration::from_millis(20)),
@@ -112,6 +122,8 @@ impl MockChromeServer {
             http_url,
             stop,
             uploaded_files,
+            created_targets,
+            navigated_urls,
             closed_targets,
             stop_clicked,
         }
@@ -128,6 +140,8 @@ fn serve_cdp_connection(
     stream: TcpStream,
     scenario: MockScenario,
     uploaded_files: Arc<Mutex<Vec<String>>>,
+    created_targets: Arc<Mutex<Vec<String>>>,
+    navigated_urls: Arc<Mutex<Vec<String>>>,
     closed_targets: Arc<Mutex<Vec<String>>>,
     stop_clicked: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
@@ -174,16 +188,46 @@ fn serve_cdp_connection(
                 ));
                 json!({ "product": "Chrome/159.0.mock" })
             }
-            "Target.getTargets" => json!({
-                "targetInfos": [{
+            "Target.getTargets" => {
+                let mut infos = vec![json!({
                     "targetId": "T_EXISTING",
                     "type": "page",
                     "url": "https://gemini.google.com/u/1/app/mockconv123",
                     "title": "Mock Gemini Tab"
-                }]
-            }),
-            "Target.createTarget" => json!({ "targetId": "T_NEW_BG" }),
+                })];
+                let closed = closed_targets.lock().unwrap();
+                for tid in created_targets.lock().unwrap().iter() {
+                    if !closed.contains(tid) {
+                        infos.push(json!({
+                            "targetId": tid,
+                            "type": "page",
+                            "url": "https://gemini.google.com/u/1/app/mocknew789",
+                            "title": "Mock Gemini Worker"
+                        }));
+                    }
+                }
+                json!({ "targetInfos": infos })
+            }
+            "Target.createTarget" => {
+                let mut guard = created_targets.lock().unwrap();
+                let tid = if guard.is_empty() {
+                    "T_NEW_BG".to_string()
+                } else {
+                    format!("T_NEW_BG_{}", guard.len() + 1)
+                };
+                guard.push(tid.clone());
+                json!({ "targetId": tid })
+            }
+            "Page.navigate" => {
+                if let Some(u) = params.get("url").and_then(Value::as_str) {
+                    navigated_urls.lock().unwrap().push(u.to_string());
+                }
+                json!({ "frameId": "F_MOCK" })
+            }
             "Target.attachToTarget" => {
+                // Reset per-turn mock state on each new tab session attached over the shared relay WS.
+                submitted.store(false, Ordering::Relaxed);
+                poll_count.store(0, Ordering::Relaxed);
                 let tid = params
                     .get("targetId")
                     .and_then(Value::as_str)
@@ -443,7 +487,7 @@ fn mock_browser_url_http_discovery_end_to_end() {
 
 #[test]
 fn mock_bridge_full_lifecycle_status_ask_security_and_shutdown() {
-    let _guard = BRIDGE_ENV_LOCK.lock().unwrap();
+    let _guard = BRIDGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let server = MockChromeServer::start(MockScenario::HappyPath, false);
 
     let temp_root = std::env::temp_dir().join(format!("aw-bridge-it-{}", uuid::Uuid::new_v4()));
@@ -455,9 +499,13 @@ fn mock_bridge_full_lifecycle_status_ask_security_and_shutdown() {
     .unwrap();
     let bridge_file = temp_root.join("bridge.json");
     let ready_file = temp_root.join("ready.json");
+    let state_file = temp_root.join("state.json");
+    let usage_dir = temp_root.join("usage");
     let out_md = temp_root.join("report.md");
 
     std::env::set_var("AGENTWATCHER_GEMINI_BRIDGE_FILE", &bridge_file);
+    std::env::set_var("AGENTWATCHER_WEB_STATE_FILE", &state_file);
+    std::env::set_var("AGENTWATCHER_WEB_USAGE_DIR", &usage_dir);
 
     let ws_url = server.ws_url.clone();
     let ready_clone = ready_file.clone();
@@ -482,8 +530,9 @@ fn mock_bridge_full_lifecycle_status_ask_security_and_shutdown() {
     assert!(ready_file.is_file(), "bridge wrote ready signal");
     assert!(bridge_card_path().is_file(), "bridge.json exists");
 
-    // 1. Security check: wrong token must be rejected with permission_denied.
+    // 1. Security check: wrong token must be rejected with permission_denied, and relayProtocol == 2.
     let card: Value = serde_json::from_str(&fs::read_to_string(&bridge_file).unwrap()).unwrap();
+    assert_eq!(card["relayProtocol"], 2, "must run pure raw CDP relay protocol v2");
     let port = card["port"].as_u64().unwrap() as u16;
     {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -537,12 +586,44 @@ fn mock_bridge_full_lifecycle_status_ask_security_and_shutdown() {
     let saved = fs::read_to_string(&out_md).unwrap();
     assert!(saved.contains("# Mock Architecture Report"));
     assert!(saved.contains("fn ok() -> bool { true }"));
-    // Background tab must have been closed cleanly!
+    // Background tab must have been closed cleanly for temporary ephemeral run!
     assert!(server
         .closed_targets
         .lock()
         .unwrap()
         .contains(&"T_NEW_BG".to_string()));
+
+    // 3b. Two consecutive non-ephemeral asks must create ONLY ONE pinned worker tab and reuse it!
+    let created_before = server.created_targets.lock().unwrap().len();
+    let mut persistent_req = req.clone();
+    persistent_req.temporary = false;
+    persistent_req.dir = None;
+    let out_md_2 = temp_root.join("report2.md");
+    let out_md_3 = temp_root.join("report3.md");
+    persistent_req.out = Some(out_md_2);
+    web_gemini_ask(&persistent_req, false).expect("first persistent ask succeeds");
+    assert_eq!(
+        server.created_targets.lock().unwrap().len(),
+        created_before + 1,
+        "first non-ephemeral ask creates one worker tab and pins it"
+    );
+    persistent_req.out = Some(out_md_3);
+    web_gemini_ask(&persistent_req, false).expect("second persistent ask reuses pinned tab");
+    assert_eq!(
+        server.created_targets.lock().unwrap().len(),
+        created_before + 1,
+        "second non-ephemeral ask must NOT create another tab"
+    );
+    assert!(
+        !server.navigated_urls.lock().unwrap().is_empty(),
+        "second non-ephemeral ask navigates the pinned worker tab in-place"
+    );
+
+    // 3c. Usage ledger recorded all 3 asks with estimated saved local tokens!
+    let usage = agentwatcher_lib::web_chrome::ledger::summarize_usage(Some("gemini-web"), 7);
+    assert_eq!(usage.gemini.total_requests, 3);
+    assert_eq!(usage.gemini.succeeded, 3);
+    assert!(usage.gemini.estimated_saved_local_tokens > 0);
 
     // 4. Disconnect stops bridge cleanly & removes bridge.json.
     let disc = disconnect_bridge().expect("disconnect succeeds");
@@ -551,12 +632,18 @@ fn mock_bridge_full_lifecycle_status_ask_security_and_shutdown() {
     assert!(!bridge_file.exists(), "bridge.json cleaned up on shutdown");
 
     std::env::remove_var("AGENTWATCHER_GEMINI_BRIDGE_FILE");
+    std::env::remove_var("AGENTWATCHER_WEB_STATE_FILE");
+    std::env::remove_var("AGENTWATCHER_WEB_USAGE_DIR");
     let _ = fs::remove_dir_all(&temp_root);
 }
 
 #[test]
 fn mock_driver_failure_modes_and_wire_error_preservation() {
-    let _guard = BRIDGE_ENV_LOCK.lock().unwrap();
+    let _guard = BRIDGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let iso_root = std::env::temp_dir().join(format!("aw-fail-iso-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&iso_root).unwrap();
+    std::env::set_var("AGENTWATCHER_WEB_STATE_FILE", iso_root.join("state.json"));
+    std::env::set_var("AGENTWATCHER_WEB_USAGE_DIR", iso_root.join("usage"));
 
     // Direct driver error cases: not_logged_in, captcha_blocked, error_banner
     for (scenario, expected_code) in [
@@ -655,4 +742,7 @@ fn mock_driver_failure_modes_and_wire_error_preservation() {
         std::env::remove_var("AGENTWATCHER_GEMINI_BRIDGE_FILE");
         let _ = fs::remove_dir_all(&temp_root);
     }
+    std::env::remove_var("AGENTWATCHER_WEB_STATE_FILE");
+    std::env::remove_var("AGENTWATCHER_WEB_USAGE_DIR");
+    let _ = fs::remove_dir_all(&iso_root);
 }

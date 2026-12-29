@@ -6,8 +6,8 @@ mod cli;
 
 use clap::{CommandFactory, Parser};
 use cli::{
-    Cli, Commands, GeminiAction, HandoffAction, ImagegenAction, OutputFormat, SessionAction,
-    SkillAction, SuggestAction,
+    Cli, Commands, FlowAction, GeminiAction, HandoffAction, ImagegenAction, OutputFormat,
+    SessionAction, SkillAction, SuggestAction,
 };
 
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -718,4 +718,154 @@ fn gemini_status_pack_and_ask_parse_all_options() {
     assert_eq!(prompt_file.as_deref(), Some("-"));
     assert_eq!(model, "carbon");
     assert_eq!(mode, "chat");
+}
+
+#[test]
+fn flow_subcommands_parse_and_defaults() {
+    assert!(parse(&["flow", "connect", "--timeout", "90"]).is_ok());
+    assert!(parse(&["flow", "disconnect"]).is_ok());
+
+    let st = parse(&["flow", "status", "--account", "2"]).expect("flow status parses");
+    let Commands::Flow {
+        action: FlowAction::Status { account, .. },
+    } = st.command
+    else {
+        panic!("expected flow status");
+    };
+    assert_eq!(account, Some(2));
+
+    let img = parse(&[
+        "flow",
+        "image",
+        "UI glass icon",
+        "--ref",
+        "a.png",
+        "--ref",
+        "b.png",
+        "--model",
+        "nano-banana-3",
+        "--aspect",
+        "1:1",
+        "--resolution",
+        "4k",
+        "--think",
+        "low",
+        "--count",
+        "2",
+        "--account",
+        "1",
+        "--max-credits",
+        "0",
+        "--dry-run",
+        "--out",
+        "out/icon.png",
+    ])
+    .expect("flow image parses");
+    let Commands::Flow {
+        action:
+            FlowAction::Image {
+                prompt,
+                ref_files,
+                model,
+                aspect,
+                resolution,
+                think,
+                count,
+                account,
+                max_credits,
+                dry_run,
+                out,
+                ..
+            },
+    } = img.command
+    else {
+        panic!("expected flow image");
+    };
+    assert_eq!(prompt.as_deref(), Some("UI glass icon"));
+    assert_eq!(ref_files, vec!["a.png".to_string(), "b.png".to_string()]);
+    assert_eq!(model, "nano-banana-3");
+    assert_eq!(aspect, "1:1");
+    assert_eq!(resolution, "4k");
+    assert_eq!(think.as_deref(), Some("low"));
+    assert_eq!(count, 2);
+    assert_eq!(account, Some(1));
+    assert_eq!(max_credits, Some(0));
+    assert!(dry_run);
+    assert_eq!(out.as_deref(), Some("out/icon.png"));
+
+    let vid = parse(&[
+        "flow",
+        "video",
+        "Camera orbit",
+        "--first-frame",
+        "start.png",
+        "--last-frame",
+        "end.png",
+        "--model",
+        "veo-lite",
+        "--aspect",
+        "9:16",
+        "--resolution",
+        "720p",
+    ])
+    .expect("flow video parses");
+    let Commands::Flow {
+        action:
+            FlowAction::Video {
+                prompt,
+                first_frame,
+                last_frame,
+                model,
+                aspect,
+                resolution,
+                count,
+                ..
+            },
+    } = vid.command
+    else {
+        panic!("expected flow video");
+    };
+    assert_eq!(prompt.as_deref(), Some("Camera orbit"));
+    assert_eq!(first_frame.as_deref(), Some("start.png"));
+    assert_eq!(last_frame.as_deref(), Some("end.png"));
+    assert_eq!(model, "veo-lite");
+    assert_eq!(aspect, "9:16");
+    assert_eq!(resolution, "720p");
+    assert_eq!(count, 1, "flow video defaults to x1 to avoid double credit spend");
+
+    let gu_default = parse(&["gemini", "usage"]).expect("gemini usage default parses");
+    let Commands::Gemini {
+        action: GeminiAction::Usage { days },
+    } = gu_default.command
+    else {
+        panic!("expected gemini usage");
+    };
+    assert_eq!(days, 7);
+
+    let gu_custom = parse(&["gemini", "usage", "--days", "30"]).expect("gemini usage --days parses");
+    let Commands::Gemini {
+        action: GeminiAction::Usage { days },
+    } = gu_custom.command
+    else {
+        panic!("expected gemini usage");
+    };
+    assert_eq!(days, 30);
+
+    let fu_default = parse(&["flow", "usage"]).expect("flow usage default parses");
+    let Commands::Flow {
+        action: FlowAction::Usage { days },
+    } = fu_default.command
+    else {
+        panic!("expected flow usage");
+    };
+    assert_eq!(days, 7);
+
+    let fu_all = parse(&["flow", "usage", "--days", "0"]).expect("flow usage --days 0 parses");
+    let Commands::Flow {
+        action: FlowAction::Usage { days },
+    } = fu_all.command
+    else {
+        panic!("expected flow usage");
+    };
+    assert_eq!(days, 0);
 }

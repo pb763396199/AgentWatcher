@@ -1,7 +1,7 @@
 ---
 name: agentwatcher
-description: 通过 AgentWatcher CLI 开启、接续和测试持久任务：登记已讨论的 roadmap、领取节点、提交 handoff、读取通知并等待人工确认；也可查询本机 AI 会话、用量、导出接续上下文、生成建议回复、生成图片，以及经本机 Chrome 零拷贝调用网页端 Gemini。用户说用 AgentWatcher 开任务、沿路线施工、测试工作流、查看会话、生成图片或调用网页端 Gemini 时使用。
-version: 9
+description: 通过 AgentWatcher CLI 开启、接续和测试持久任务：登记已讨论的 roadmap、领取节点、提交 handoff、读取通知并等待人工确认；也可查询本机 AI 会话、用量、导出接续上下文、生成建议回复、生成图片，以及经本机 Chrome 零拷贝调用网页端 Gemini 与 Google Flow（生图/生视频）。用户说用 AgentWatcher 开任务、沿路线施工、测试工作流、查看会话、生成图片或调用网页端 Gemini / Google Flow 时使用。
+version: 11
 ---
 
 # AgentWatcher 任务执行与会话查询
@@ -53,6 +53,7 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 - 想替某个会话拟一条下一句话（建议回复），由用户决定发不发送。
 - 想生成一张图片（UI 稿、示意图、素材），而当前 agent 自己没有生图通道。
 - 想把大仓源码/长调研交给本机 Chrome 登录的网页端 Gemini（如 Google AI Ultra 独立网页额度），让它直接零拷贝落盘成可执行方案 `.md`，避免当前 agent 双倍消耗 Token。
+- 想用本机 Chrome 登录的 Google Flow（Ultra 独立 Flow 点数池）生成 Nano Banana 3 图片（1K/2K/4K、最多 14 张参考图）或 Omni 1.2 Flash / Veo 3.1 Lite 视频（文生视频或首尾帧动画）并零拷贝下载到磁盘。
 - 想通过调技能开启或接续持久任务、按已确认路线施工，或在隔离目录验收任务流程。
 
 ## 命令
@@ -69,8 +70,15 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 | `agentwatcher-cli gemini connect [--timeout <秒>] [--channel <渠道>] [--user-data-dir <目录>] [--browser-url <地址>] [--ws-endpoint <地址>]` | 启动或复用常驻 Chrome CDP 桥接（在 Chrome 点一次「允许」后，所有 agent 无限次无感调用） |
 | `agentwatcher-cli gemini disconnect` | 停止常驻 Chrome CDP 桥接进程并清理本地状态 |
 | `agentwatcher-cli gemini status [--channel <渠道>] [--user-data-dir <目录>] [--browser-url <地址>] [--ws-endpoint <地址>]` | 只读检查本机 Chrome 远程调试连通性、登录状态与已开 Gemini 标签页，不消耗额度 |
+| `agentwatcher-cli gemini usage [--days <n>]` | 查看网页端 Gemini 本地调用账本（模型/模式计数、估算吞吐、替主控省下的本地 Token 与限额提醒），只读不消耗额度 |
 | `agentwatcher-cli gemini pack --dir <目录> [--out-dir <目录>] [--max-mb <n>] [--allow-secrets]` | 纯本地打包源码目录为分卷 Markdown 并做凭据泄露预检，不连网、不消耗额度 |
 | `agentwatcher-cli gemini ask [提示词] [--prompt-file <文件或->] [--file <路径>...] [--dir <目录>] [--model carbon\|neon\|helium\|auto] [--think low\|medium\|high] [--mode chat\|canvas\|deep-research] [--temporary] [--conversation <链接或ID>] [--out <路径>] [--stdout-content] [--timeout <秒>] [--stall-timeout <秒>] [--keep-tab] [--allow-secrets]` | 经本机 Chrome CDP 驱动网页端 Gemini 零拷贝上传源码并将完整 Markdown 直接落盘，stdout 仅回元信息与目录，见「调用网页端 Gemini」 |
+| `agentwatcher-cli flow connect [--timeout <秒>] [--channel <渠道>] [--user-data-dir <目录>] [--browser-url <地址>] [--ws-endpoint <地址>]` | 启动或复用共享常驻 Chrome CDP 桥接（与 `gemini connect` 共用同一进程，全机只需点一次 Chrome「允许」） |
+| `agentwatcher-cli flow disconnect` | 停止共享常驻 Chrome CDP 桥接进程并清理本地状态 |
+| `agentwatcher-cli flow status [--account <n>] [--channel <渠道>] [--user-data-dir <目录>] [--browser-url <地址>] [--ws-endpoint <地址>]` | 只读检查 Chrome 连通性、Google Flow 登录态、账号索引与剩余点数（不消耗点数） |
+| `agentwatcher-cli flow usage [--days <n>]` | 查看 Google Flow 官方点数池快照（精确剩余点数、重置时间）与本地生成账本，只读不消耗点数 |
+| `agentwatcher-cli flow image [提示词] [--prompt-file <文件或->] [--ref <图片>...] [--model nano-banana-3\|nano-banana-2.1\|nano-banana-2-lite] [--aspect 16:9] [--resolution 1k\|2k\|4k] [--think low\|medium\|high] [--count 1..4] [--project <链接或ID>] [--account <n>] [--out <路径或目录>] [--max-credits <n>] [--dry-run] [--timeout <秒>] [--keep-tab]` | 经 Google Flow `/image` 零拷贝生成并下载图片到本地，见「调用 Google Flow」 |
+| `agentwatcher-cli flow video [提示词] [--prompt-file <文件或->] [--first-frame <图片>] [--last-frame <图片>] [--ref <素材>...] [--model omni\|veo-lite\|veo-lite-low] [--aspect 16:9\|9:16] [--resolution 360p\|720p\|1080p\|4k] [--count 1..4] [--project <链接或ID>] [--account <n>] [--out <路径或目录>] [--max-credits <n>] [--dry-run] [--timeout <秒>] [--keep-tab]` | 经 Google Flow `/video` 或 `/animate`（首尾帧）零拷贝生成并下载 MP4 视频到本地，见「调用 Google Flow」 |
 | `agentwatcher-cli skill list [--dir <路径>]` | 看各宿主技能目录的安装状态 |
 | `agentwatcher-cli skill install [--dir <路径>]` | 把这份技能装进宿主目录，重复执行即覆盖升级 |
 | `agentwatcher-cli skill status [--dir <路径>]` | 自检安装状态：逐宿主给出下一步动作（none / skill install / skip）与汇总 |
@@ -135,9 +143,10 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 
 `agentwatcher-cli gemini` 直接通过本机 Chrome DevTools Protocol（CDP）连接用户已登录的 Chrome（在 Chrome 地址栏打开 `chrome://inspect/#remote-debugging` 开启远程调试，或传 `--browser-url http://127.0.0.1:9222` / `--ws-endpoint`），**不依赖 Antigravity 或任何 MCP 服务器**，Codex / Claude Code / OpenCode / ZCode / 任意终端脚本均可直接调用。
 
-设计核心是**零双倍 Token** + **一次授权全天免弹窗**：
-1. 首次使用先跑 `agentwatcher-cli gemini connect` 并在 Chrome 顶部点一次「允许」，常驻桥接会保持这条已授权 WebSocket（Chrome 关闭时自动退出）；之后所有 agent 调 `gemini status` / `gemini ask` 自动复用，不再弹授权框。不再需要时可跑 `agentwatcher-cli gemini disconnect`。
-2. 再跑 `agentwatcher-cli gemini status` 确认连通与登录状态（只读，不消耗额度）。
+设计核心是**零双倍 Token** + **一次授权全天免弹窗** + **单工作标签页复用**：
+1. 打开 AgentWatcher 桌面端后会自动在后台常驻纯 CDP 帧转发桥接（未开桌面端时也可跑一次 `agentwatcher-cli gemini connect`），在 Chrome 顶部点一次「允许」后，所有 agent 调 `gemini status` / `gemini ask` 自动复用且升级 CLI 不必重授权。不再需要时可跑 `agentwatcher-cli gemini disconnect`。
+2. 连续非临时调用会原地复用同一个固定的后台 Gemini 工作标签页（不堆积新标签页），每次调用的真实轮次、估算吞吐与替主控省下的本地 Token 会自动记入本地账本，可随时跑 `agentwatcher-cli gemini usage` 查看。
+3. 再跑 `agentwatcher-cli gemini status` 确认连通与登录状态（只读，不消耗额度）。
 2. 需要传整个项目源码时，可先 `agentwatcher-cli gemini pack --dir <目录>` 预检文件数与凭据扫描结果，或直接在 `gemini ask` 上带 `--dir <目录>` / `--file <路径>`（走原生 CDP `DOM.setFileInputFiles` 直传，调用方 agent 无需自己读源码转述）。默认开启凭据扫描，发现疑似 API Key/私钥会拒绝上传，防止泄露。
 3. 跑 `agentwatcher-cli gemini ask "<任务>" --dir <目录> --model carbon --think low --out <方案.md>`：
    - 完整原始 Markdown 通过页内复制事件拦截直接写盘到 `--out`（不污染系统剪贴板）；
@@ -149,6 +158,21 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 - `not_logged_in` / `captcha_blocked`：需要用户在 Chrome 手动登录或完成人机验证（CLI 绝不绕过）。
 - `secrets_detected`：源码/附件命中疑似密钥或凭据，已阻断上传；脱敏后重试或确认占位符后显式传 `--allow-secrets`。
 - `stream_stalled` / `generation_timeout` / `empty_response`：网页端流式假死、超时或正文为空；建议换 `--model carbon --think low` 或精简提示词。
+
+## 调用 Google Flow
+
+`agentwatcher-cli flow` 与 `gemini` 共用同一个本机常驻 Chrome CDP 桥接进程（`flow connect` / `gemini connect` 任跑其一并点一次 Chrome「允许」，两边即可无感复用）。
+
+工作模式与零拷贝保障：
+1. **多账号自动定位 + 单工作标签页与默认项目复用**：优先使用 `--project <含 /u/n/ 的链接>` → 持久化的默认复用项目（首次自动创建并命名为 `AgentWatcher Studio`）→ `--account <n>` → 环境变量 `AGENTWATCHER_FLOW_ACCOUNT` → 自动复用 Chrome 中已打开的 `flow.google.com/u/<n>/` 标签页（回退 `gemini.google.com/u/<n>/`）。全程复用单个固定工作标签页，连续调用绝不多开新页签或堆砌垃圾项目。先跑 `agentwatcher-cli flow status`（0 点数）或 `agentwatcher-cli flow usage` 核对官方精确剩余点数与重置时间。
+2. **直连生成命令（跳过对话智能体）**：`flow image` 自动走 Flow 项目的 `/image` 直接模式（支持 Nano Banana 3、1K/2K/4K、最多 14 张 `--ref` 参考图）；`flow video` 默认走 `/video`（支持 Omni 1.2 Flash / Veo 3.1 Lite / `--ref`），传入 `--first-frame` 或 `--last-frame` 时自动切到 `/animate` 首尾帧模式。
+3. **二进制零拷贝落盘**：通过 CDP `Browser.setDownloadBehavior` 拦截浏览器原生下载流直落 `--out` 路径（不经过 JSON Base64 膨胀）；stdout 仅返回 `outputPaths`、`byteSizes`、`projectUrl`、`estimatedCredits`、`elapsedMs` 等极简元信息。
+4. **点数护栏**：`--count` 默认 `1`（避免 Flow 页面默认 x2 双倍扣费）；支持 `--dry-run`（读取预估点数后中止，消耗 0 点数）和 `--max-credits <n>`（预估超限自动中止）；扣费命令绝不自动重试。
+
+失败码：
+- `flow_insufficient_credits`：账户点数不足，或预估消耗超过 `--max-credits` 被护栏拦截。
+- `flow_policy_blocked` / `flow_rate_limited`：触发内容安全策略或频率限制。
+- `download_failed`：生成完成但浏览器下载未成功落盘（可复用返回的 `projectUrl` 在浏览器取回）。
 
 ## 时间窗口与归档
 
@@ -189,9 +213,9 @@ CLI 不联网、不监听端口，只读本机数据源；AgentWatcher 没有可
 
 ## 守则
 
-- 只读命令：`session list` / `session show` / `session usage` / `suggest prompt` / `skill list` / `skill status` / `skill print` / `service status` / `gemini status`（不启动服务、不调用模型）。
-- 写盘命令：`handoff export` 写系统临时目录的 `AgentWatcher\handoff-sources\`（每次导出生成新文件），对 `.jsonl.zst` 归档取正文时在同目录写解压副本；全历史 `session list`（`--active-days 0` 或 `--include-archived`）写 `AgentWatcher\cli-scan-cache\` 下的跨进程扫描缓存（120 秒有效）；`skill install` / `skill remove` 只动宿主的 `agentwatcher` 技能目录；`imagegen generate` 写 `--out` 指定路径，缺省写系统临时目录 `AgentWatcher\imagegen\`；`gemini pack` 写 `--out-dir` 或系统临时目录 `AgentWatcher\web-gemini\bundles\`；`gemini ask` 写 `--out` 或系统临时目录 `AgentWatcher\web-gemini\`。
-- 计费命令：`suggest generate` 不写盘，但会真实调用外部模型、消耗该 agent 账号的用量。不要在一个循环里反复调用；同一条会话要换一条建议时加 `--avoid <上一条>`，而不是重试。两条通道的 token 口径不同：采样送整段历史，exec 只送尾部 4 轮，长会话用 exec 更省。`--via codex` 走的是 Codex 账号，即使源会话属于别的 agent。`imagegen generate` 与它同级计费：走 Codex 账号、产生编排 token 用量，批量出图逐张调用即可。`gemini ask` 消耗 Chrome 登录账号的网页端 Gemini 独立额度，适合低频重脑力/大上下文任务，禁止高并发猛刷。
+- 只读命令：`session list` / `session show` / `session usage` / `suggest prompt` / `skill list` / `skill status` / `skill print` / `service status` / `gemini status` / `gemini usage` / `flow status` / `flow usage`（不启动服务、不调用模型、不消耗点数）。
+- 写盘命令：`handoff export` 写系统临时目录的 `AgentWatcher\handoff-sources\`（每次导出生成新文件），对 `.jsonl.zst` 归档取正文时在同目录写解压副本；全历史 `session list`（`--active-days 0` 或 `--include-archived`）写 `AgentWatcher\cli-scan-cache\` 下的跨进程扫描缓存（120 秒有效）；`skill install` / `skill remove` 只动宿主的 `agentwatcher` 技能目录；`imagegen generate` 写 `--out` 指定路径，缺省写系统临时目录 `AgentWatcher\imagegen\`；`gemini pack` 写 `--out-dir` 或系统临时目录 `AgentWatcher\web-gemini\bundles\`；`gemini ask` 写 `--out` 或系统临时目录 `AgentWatcher\web-gemini\`；`flow image` / `flow video` 写 `--out` 或系统临时目录 `AgentWatcher\web-flow\outputs\`。
+- 计费命令：`suggest generate` 不写盘，但会真实调用外部模型、消耗该 agent 账号的用量。不要在一个循环里反复调用；同一条会话要换一条建议时加 `--avoid <上一条>`，而不是重试。两条通道的 token 口径不同：采样送整段历史，exec 只送尾部 4 轮，长会话用 exec 更省。`--via codex` 走的是 Codex 账号，即使源会话属于别的 agent。`imagegen generate` 与它同级计费：走 Codex 账号、产生编排 token 用量，批量出图逐张调用即可。`gemini ask` 消耗 Chrome 登录账号的网页端 Gemini 独立额度，适合低频重脑力/大上下文任务，禁止高并发猛刷。`flow image` / `flow video` 消耗 Chrome 登录账号的独立 Google Flow 点数池（Ultra 下 Nano Banana 3 常规出图可能为 0 点数，视频生成会实扣点数），提交前可用 `--dry-run` / `--max-credits` 把关，禁止并发猛刷。
 - 要最新状态就重新执行 `session list`。全历史模式的同参数查询 120 秒内可能读到缓存快照，需要确保重新扫描时加 `--no-cache`；默认 7 天窗口的查询不缓存。
 - 原有会话查询不启动后台服务；工作流命令会按需启动任务服务，不要求 AgentWatcher 桌面程序运行。`node.launch` 和 `review.launch` 会真实调用 Codex 并产生用量。
 - 宿主里装的技能副本可能落后于当前程序版本：`skill list` 报 `outdated` 时用 `skill install` 覆盖升级，装完再按新版命令用。

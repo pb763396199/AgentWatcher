@@ -123,8 +123,10 @@ pub fn execute_ask(
     upload_files: &[PathBuf],
 ) -> Result<DriverExecution, WebGeminiError> {
     let started = Instant::now();
-    let target_url = normalize_conversation_url(request.conversation.as_deref());
-    let (target_id, created_tab) = acquire_target(cdp, target_url.as_deref())?;
+    let target_url = normalize_conversation_url(request.conversation.as_deref())?;
+    let ephemeral = request.temporary && !request.keep_tab && target_url.is_none();
+    let (target_id, created_tab, navigate_url) =
+        acquire_target(cdp, target_url.as_deref(), ephemeral)?;
 
     let attach = cdp.send_browser(
         "Target.attachToTarget",
@@ -138,6 +140,11 @@ pub fn execute_ask(
         })?
         .to_string();
 
+    if let Some(url) = navigate_url {
+        let _ = cdp.navigate_in_place(&session_id, &url);
+        thread::sleep(Duration::from_millis(600));
+    }
+
     let exec_result = run_turn_in_session(
         cdp,
         &session_id,
@@ -148,7 +155,8 @@ pub fn execute_ask(
     );
 
     let _ = cdp.send_browser("Target.detachFromTarget", json!({ "sessionId": session_id }));
-    if created_tab && !request.keep_tab {
+    // Close temporary ephemeral tabs; pinned reusable worker tabs stay warm so we never spawn new tabs.
+    if created_tab && ephemeral {
         cdp.close_target_best_effort(&target_id);
     }
 
@@ -158,35 +166,61 @@ pub fn execute_ask(
 fn acquire_target(
     cdp: &mut CdpClient,
     conversation_url: Option<&str>,
-) -> Result<(String, bool), WebGeminiError> {
-    // If continuing an existing conversation that is already open in a Chrome tab, reuse it.
+    ephemeral: bool,
+) -> Result<(String, bool, Option<String>), WebGeminiError> {
+    let targets = cdp.send_browser("Target.getTargets", json!({}))?;
+    let infos = targets
+        .get("targetInfos")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    // 1. If continuing an existing conversation that is already open in a Chrome tab, reuse it.
     if let Some(conv_url) = conversation_url {
         let needle = extract_conversation_id(conv_url).unwrap_or(conv_url);
-        let targets = cdp.send_browser("Target.getTargets", json!({}))?;
-        if let Some(infos) = targets.get("targetInfos").and_then(Value::as_array) {
-            for info in infos {
-                if info.get("type").and_then(Value::as_str) != Some("page") {
-                    continue;
-                }
-                let url = info.get("url").and_then(Value::as_str).unwrap_or("");
-                if url.contains("gemini.google.com") && url.contains(needle) {
-                    if let Some(tid) = info.get("targetId").and_then(Value::as_str) {
-                        return Ok((tid.to_string(), false));
-                    }
+        for info in &infos {
+            if info.get("type").and_then(Value::as_str) != Some("page") {
+                continue;
+            }
+            let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+            if url.contains("gemini.google.com") && url.contains(needle) {
+                if let Some(tid) = info.get("targetId").and_then(Value::as_str) {
+                    return Ok((tid.to_string(), false, None));
                 }
             }
         }
     }
 
-    // Create a clean background tab so we never hijack the user's active tab.
-    let initial_url = conversation_url.unwrap_or(GEMINI_APP_URL);
-    // Preserve `/u/N/` authuser index if the user already has a logged-in Gemini tab open.
-    let resolved_url = if conversation_url.is_none() {
-        detect_preferred_gemini_base_url(cdp).unwrap_or_else(|| initial_url.to_string())
-    } else {
-        initial_url.to_string()
+    let resolved_url = match conversation_url {
+        Some(u) => u.to_string(),
+        None => detect_preferred_gemini_base_url(cdp).unwrap_or_else(|| GEMINI_APP_URL.to_string()),
     };
 
+    // 2. For non-ephemeral runs, reuse the pinned AgentWatcher Gemini worker tab in-place
+    //    (zero new tabs opened across repeated runs!).
+    if !ephemeral {
+        let saved_tid = crate::web_chrome::state::load_state().gemini_worker_target_id;
+        if let Some(ref pinned) = saved_tid {
+            if let Some(info) = infos.iter().find(|i| {
+                i.get("type").and_then(Value::as_str) == Some("page")
+                    && i.get("targetId").and_then(Value::as_str) == Some(pinned.as_str())
+            }) {
+                let current_url = info.get("url").and_then(Value::as_str).unwrap_or("");
+                let need_nav = if conversation_url.is_some() {
+                    current_url != resolved_url
+                } else {
+                    !current_url.ends_with("/app")
+                };
+                return Ok((
+                    pinned.clone(),
+                    false,
+                    if need_nav { Some(resolved_url) } else { None },
+                ));
+            }
+        }
+    }
+
+    // 3. Create one clean background tab; if non-ephemeral, pin it as the reusable worker tab.
     let created = cdp.send_browser(
         "Target.createTarget",
         json!({
@@ -201,26 +235,18 @@ fn acquire_target(
             detail: "Target.createTarget 未返回 targetId".to_string(),
         })?
         .to_string();
-    Ok((tid, true))
+    if !ephemeral {
+        let tid_clone = tid.clone();
+        crate::web_chrome::state::update_state(|s| {
+            s.gemini_worker_target_id = Some(tid_clone);
+        });
+    }
+    Ok((tid, true, None))
 }
 
 fn detect_preferred_gemini_base_url(cdp: &mut CdpClient) -> Option<String> {
-    let targets = cdp.send_browser("Target.getTargets", json!({})).ok()?;
-    let infos = targets.get("targetInfos")?.as_array()?;
-    for info in infos {
-        if info.get("type").and_then(Value::as_str) != Some("page") {
-            continue;
-        }
-        let url = info.get("url").and_then(Value::as_str)?;
-        if let Some(idx) = url.find("https://gemini.google.com/u/") {
-            let after = &url[idx + "https://gemini.google.com/u/".len()..];
-            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty() {
-                return Some(format!("https://gemini.google.com/u/{digits}/app"));
-            }
-        }
-    }
-    None
+    crate::web_chrome::detect_preferred_google_account(cdp, "https://gemini.google.com")
+        .map(|idx| format!("https://gemini.google.com/u/{idx}/app"))
 }
 
 fn run_turn_in_session(
@@ -711,6 +737,19 @@ fn wait_for_completion(
         }
         if !state.is_generating {
             if let Some(banner) = state.error_banner {
+                let lower = banner.to_ascii_lowercase();
+                if lower.contains("limit")
+                    || lower.contains("quota")
+                    || lower.contains("too many")
+                    || banner.contains("上限")
+                    || banner.contains("限额")
+                    || banner.contains("重置")
+                {
+                    crate::web_chrome::ledger::update_gemini_quota_warning(
+                        None,
+                        Some(banner.clone()),
+                    );
+                }
                 return Err(WebGeminiError::DriverError {
                     detail: format!("Gemini 网页端返回错误：{banner}"),
                 });
@@ -891,16 +930,30 @@ fn capture_response_markdown(
     Ok((markdown, method, url))
 }
 
-pub fn normalize_conversation_url(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+pub fn normalize_conversation_url(raw: Option<&str>) -> Result<Option<String>, WebGeminiError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        return Some(trimmed.to_string());
+        let valid_host = trimmed.starts_with("https://gemini.google.com/")
+            || trimmed == "https://gemini.google.com";
+        if !valid_host {
+            return Err(WebGeminiError::InvalidArgument(format!(
+                "安全限制：--conversation 仅接受 https://gemini.google.com/ 链接或会话 ID，收到：{trimmed}"
+            )));
+        }
+        return Ok(Some(trimmed.to_string()));
     }
     let clean_id = trimmed.strip_prefix("c_").unwrap_or(trimmed);
-    Some(format!("https://gemini.google.com/app/{clean_id}"))
+    if !clean_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(WebGeminiError::InvalidArgument(format!(
+            "无效的 Gemini 会话 ID：{trimmed}"
+        )));
+    }
+    Ok(Some(format!("https://gemini.google.com/app/{clean_id}")))
 }
 
 pub fn extract_conversation_id(url_or_id: &str) -> Option<&str> {
@@ -924,18 +977,20 @@ mod tests {
     #[test]
     fn normalizes_conversation_id_and_url() {
         assert_eq!(
-            normalize_conversation_url(Some("9dcc2afd4e43a4a3")).as_deref(),
+            normalize_conversation_url(Some("9dcc2afd4e43a4a3")).unwrap().as_deref(),
             Some("https://gemini.google.com/app/9dcc2afd4e43a4a3")
         );
         assert_eq!(
-            normalize_conversation_url(Some("c_9dcc2afd4e43a4a3")).as_deref(),
+            normalize_conversation_url(Some("c_9dcc2afd4e43a4a3")).unwrap().as_deref(),
             Some("https://gemini.google.com/app/9dcc2afd4e43a4a3")
         );
         assert_eq!(
             normalize_conversation_url(Some("https://gemini.google.com/u/1/app/9dcc2afd4e43a4a3"))
+                .unwrap()
                 .as_deref(),
             Some("https://gemini.google.com/u/1/app/9dcc2afd4e43a4a3")
         );
+        assert!(normalize_conversation_url(Some("http://127.0.0.1:8080/evil")).is_err());
         assert_eq!(
             extract_conversation_id("https://gemini.google.com/u/1/app/9dcc2afd4e43a4a3"),
             Some("9dcc2afd4e43a4a3")

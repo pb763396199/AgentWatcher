@@ -1,44 +1,24 @@
 //! Standalone Chrome-CDP Gemini Web pipeline (`agentwatcher-cli gemini ...`).
 //! Pure Rust, zero GUI/Antigravity/MCP dependency, zero-copy file upload & disk output.
+//! Transport, endpoint discovery, and persistent bridge live in shared `crate::web_chrome`.
 
-pub mod bridge;
 pub mod bundle;
-pub mod cdp;
-pub mod chrome;
 pub mod driver;
+
+pub use crate::web_chrome::{
+    bridge, cdp, chrome, ChromeChannel, ChromeTargetOptions, SecretHit,
+    WebChromeError as WebGeminiError,
+};
 
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 180;
 pub const DEFAULT_DEEP_RESEARCH_TIMEOUT_SECS: u64 = 600;
 pub const DEFAULT_STALL_TIMEOUT_SECS: u64 = 90;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ChromeChannel {
-    Stable,
-    Beta,
-    Dev,
-    Canary,
-}
-
-impl ChromeChannel {
-    pub fn parse(raw: &str) -> Result<Self, WebGeminiError> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "stable" => Ok(Self::Stable),
-            "beta" => Ok(Self::Beta),
-            "dev" => Ok(Self::Dev),
-            "canary" => Ok(Self::Canary),
-            other => Err(WebGeminiError::InvalidArgument(format!(
-                "不支持的 Chrome 渠道：{other}（可选：stable / beta / dev / canary）"
-            ))),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -105,28 +85,12 @@ impl WebGeminiMode {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ChromeTargetOptions {
-    pub ws_endpoint: Option<String>,
-    pub browser_url: Option<String>,
-    pub user_data_dir: Option<String>,
-    pub channel: Option<ChromeChannel>,
-}
-
 #[derive(Debug, Clone)]
 pub struct PackDirOptions {
     pub dir: PathBuf,
     pub out_dir: Option<PathBuf>,
     pub max_volume_bytes: Option<usize>,
     pub allow_secrets: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SecretHit {
-    pub file: String,
-    pub line: usize,
-    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -221,99 +185,17 @@ pub struct WebGeminiAskResult {
     pub content: Option<String>,
 }
 
-#[derive(Debug)]
-pub enum WebGeminiError {
-    InvalidArgument(String),
-    ChromeUnavailable { detail: String },
-    ChromeConnectTimeout { detail: String },
-    PermissionDenied { detail: String },
-    NotLoggedIn { detail: String },
-    CaptchaBlocked { detail: String },
-    SecretsDetected { total: usize, hits: Vec<SecretHit> },
-    StreamStalled { stall_secs: u64, detail: String },
-    Timeout { secs: u64, detail: Option<String> },
-    EmptyResponse { detail: String },
-    ProtocolError { detail: String },
-    DriverError { detail: String },
-    IoError { detail: String },
-}
-
-impl WebGeminiError {
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::InvalidArgument(_) => "invalid_argument",
-            Self::ChromeUnavailable { .. } => "chrome_unavailable",
-            Self::ChromeConnectTimeout { .. } => "chrome_connect_timeout",
-            Self::PermissionDenied { .. } => "permission_denied",
-            Self::NotLoggedIn { .. } => "not_logged_in",
-            Self::CaptchaBlocked { .. } => "captcha_blocked",
-            Self::SecretsDetected { .. } => "secrets_detected",
-            Self::StreamStalled { .. } => "stream_stalled",
-            Self::Timeout { .. } => "generation_timeout",
-            Self::EmptyResponse { .. } => "empty_response",
-            Self::ProtocolError { .. } => "cdp_protocol_error",
-            Self::DriverError { .. } => "driver_failed",
-            Self::IoError { .. } => "io_error",
-        }
-    }
-
-    pub fn message(&self) -> String {
-        match self {
-            Self::InvalidArgument(m) => m.clone(),
-            Self::ChromeUnavailable { detail }
-            | Self::ChromeConnectTimeout { detail }
-            | Self::PermissionDenied { detail }
-            | Self::NotLoggedIn { detail }
-            | Self::CaptchaBlocked { detail }
-            | Self::StreamStalled { detail, .. }
-            | Self::EmptyResponse { detail }
-            | Self::ProtocolError { detail }
-            | Self::DriverError { detail }
-            | Self::IoError { detail } => detail.clone(),
-            Self::Timeout { secs, detail } => detail.clone().unwrap_or_else(|| {
-                format!(
-                    "Gemini 网页端回复超时（{secs} 秒）：可用 --timeout 放宽，或切到 --think low / --model carbon 重试。"
-                )
-            }),
-            Self::SecretsDetected { total, hits } => {
-                let sample = hits
-                    .iter()
-                    .take(5)
-                    .map(|h| format!("{}:{} ({})", h.file, h.line, h.kind))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                format!(
-                    "上传前安全扫描拦截：发现 {total} 处疑似凭据/密钥（{sample}）。请先脱敏或移出后再上传；如确认为测试占位符可显式加 --allow-secrets 放行。"
-                )
-            }
-        }
-    }
-}
-
-/// Read-only status check: reuses persistent local bridge when no explicit override is set,
+/// Read-only status check: reuses persistent local pure CDP relay when active,
 /// otherwise connects directly to local Chrome CDP.
 pub fn web_gemini_status(
     options: &ChromeTargetOptions,
 ) -> Result<WebGeminiStatus, WebGeminiError> {
-    let has_explicit_override = options.ws_endpoint.is_some()
-        || options.browser_url.is_some()
-        || options.user_data_dir.is_some();
-    if !has_explicit_override {
-        if let Some(res) = bridge::try_status_via_bridge() {
-            return res;
-        }
-    }
-    let resolved = chrome::resolve_chrome_endpoint(options)?;
-    let focus_channel = focus_channel_for_source(&resolved.source, options.channel);
-    let mut cdp = cdp::CdpClient::connect_with_options(
-        &resolved.ws_url,
-        std::time::Duration::from_secs(30),
-        focus_channel,
-    )?;
+    let (source, mut cdp) =
+        crate::web_chrome::connect_preferred(options, Duration::from_secs(30))?;
     let (chrome_version, gemini_tabs) = driver::inspect_gemini_tabs(&mut cdp)?;
     Ok(WebGeminiStatus {
         connected: true,
-        endpoint_source: resolved.source,
+        endpoint_source: source,
         chrome_version,
         gemini_tabs,
     })
@@ -347,7 +229,6 @@ pub fn web_gemini_ask(
         ));
     }
 
-    // Collect attachments (explicit --file + optional --dir packed bundles) with secret pre-check.
     let mut upload_files: Vec<PathBuf> = Vec::new();
     let mut _auto_bundle_guard = TempDirGuard(None);
     if !request.files.is_empty() {
@@ -375,26 +256,120 @@ pub fn web_gemini_ask(
         )));
     }
 
-    let has_explicit_override = request.chrome.ws_endpoint.is_some()
-        || request.chrome.browser_url.is_some()
-        || request.chrome.user_data_dir.is_some();
-    if !has_explicit_override {
-        if let Some(res) =
-            bridge::try_ask_via_bridge(request, trimmed_prompt, &upload_files, include_content)
-        {
-            return res;
+    let uploaded_bytes: u64 = upload_files
+        .iter()
+        .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+        .sum();
+    let started = std::time::Instant::now();
+
+    let (_source, mut cdp) =
+        crate::web_chrome::connect_preferred(&request.chrome, Duration::from_secs(30))?;
+    match driver::execute_ask(&mut cdp, request, trimmed_prompt, &upload_files) {
+        Ok(exec) => {
+            let result = finalize_ask_result(request, upload_files, exec, include_content)?;
+            record_gemini_usage_entry(
+                request,
+                trimmed_prompt,
+                uploaded_bytes,
+                Ok(&result),
+                include_content,
+                result.elapsed_ms,
+            );
+            Ok(result)
+        }
+        Err(err) => {
+            record_gemini_usage_entry(
+                request,
+                trimmed_prompt,
+                uploaded_bytes,
+                Err(&err),
+                include_content,
+                started.elapsed().as_millis() as u64,
+            );
+            Err(err)
         }
     }
+}
 
-    let resolved = chrome::resolve_chrome_endpoint(&request.chrome)?;
-    let focus_channel = focus_channel_for_source(&resolved.source, request.chrome.channel);
-    let mut cdp = cdp::CdpClient::connect_with_options(
-        &resolved.ws_url,
-        std::time::Duration::from_secs(30),
-        focus_channel,
-    )?;
-    let exec = driver::execute_ask(&mut cdp, request, trimmed_prompt, &upload_files)?;
-    finalize_ask_result(request, upload_files, exec, include_content)
+fn record_gemini_usage_entry(
+    request: &WebGeminiAskRequest,
+    prompt_text: &str,
+    uploaded_bytes: u64,
+    outcome: Result<&WebGeminiAskResult, &WebGeminiError>,
+    include_content: bool,
+    elapsed_ms: u64,
+) {
+    use crate::web_chrome::ledger;
+    let prompt_tokens = ledger::estimate_text_tokens(prompt_text);
+    let upload_tokens = ledger::estimate_bytes_tokens(uploaded_bytes);
+    let est_in = prompt_tokens.saturating_add(upload_tokens);
+    let (status, url, output_chars, est_out, saved_tokens, account_idx, uploaded_count, out_bytes) =
+        match outcome {
+            Ok(res) => {
+                let est_out = (res.char_count as u64 + 1) / 2;
+                let saved = if include_content {
+                    upload_tokens
+                } else {
+                    upload_tokens.saturating_add(est_out)
+                };
+                let acc = crate::web_chrome::extract_google_account_index(
+                    &res.conversation_url,
+                    "https://gemini.google.com",
+                );
+                let out_bytes = fs::metadata(&res.output_path).map(|m| m.len()).unwrap_or(0);
+                (
+                    "ok".to_string(),
+                    Some(res.conversation_url.clone()),
+                    res.char_count,
+                    est_out,
+                    saved,
+                    acc,
+                    res.uploaded_files.len(),
+                    out_bytes,
+                )
+            }
+            Err(err) => (
+                err.code().to_string(),
+                request.conversation.clone(),
+                0,
+                0,
+                0,
+                None,
+                request.files.len(),
+                0,
+            ),
+        };
+
+    ledger::record_entry(&ledger::WebUsageEntry {
+        timestamp_ms: ledger::now_ms(),
+        service: "gemini-web".to_string(),
+        action: "ask".to_string(),
+        account_index: account_idx,
+        model: format!("{:?}", request.model).to_ascii_lowercase(),
+        think: request.think.map(|t| format!("{t:?}").to_ascii_lowercase()),
+        mode: match request.mode {
+            WebGeminiMode::Chat => "chat".to_string(),
+            WebGeminiMode::Canvas => "canvas".to_string(),
+            WebGeminiMode::DeepResearch => "deep-research".to_string(),
+        },
+        status,
+        elapsed_ms,
+        url,
+        prompt_chars: prompt_text.chars().count(),
+        uploaded_files: uploaded_count,
+        uploaded_bytes,
+        output_chars,
+        estimated_input_tokens: est_in,
+        estimated_output_tokens: est_out,
+        estimated_saved_local_tokens: saved_tokens,
+        estimated_credits: None,
+        credits_before: None,
+        credits_after: None,
+        credits_delta: None,
+        output_count: usize::from(outcome.is_ok()),
+        output_bytes: out_bytes,
+        resolution: None,
+    });
 }
 
 pub(crate) fn finalize_ask_result(
@@ -403,7 +378,6 @@ pub(crate) fn finalize_ask_result(
     exec: driver::DriverExecution,
     include_content: bool,
 ) -> Result<WebGeminiAskResult, WebGeminiError> {
-    // Zero-copy write directly to disk.
     let output_path = match &request.out {
         Some(path) => path.clone(),
         None => default_output_path(),
@@ -446,17 +420,6 @@ pub(crate) fn finalize_ask_result(
             None
         },
     })
-}
-
-fn focus_channel_for_source(
-    source: &str,
-    channel: Option<ChromeChannel>,
-) -> Option<ChromeChannel> {
-    if source.starts_with("devtools-active-port:") || source.starts_with("user-data-dir:") {
-        Some(channel.unwrap_or(ChromeChannel::Stable))
-    } else {
-        None
-    }
 }
 
 fn default_output_path() -> PathBuf {

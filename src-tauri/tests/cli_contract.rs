@@ -444,3 +444,71 @@ fn json_gemini_status_unreachable_browser_url_fails_in_envelope() {
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"]["code"], "chrome_unavailable");
 }
+
+#[test]
+fn json_flow_invalid_args_and_unreachable_chrome_fail_in_envelope() {
+    let (envelope, stderr, code) = run_cli(&["--format", "json", "flow", "image", "   "]);
+    assert_eq!(code, Some(1));
+    assert_eq!(envelope["command"], "flow image");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "invalid_argument");
+    assert!(stderr.is_empty());
+
+    let (envelope, _stderr, code) = run_cli(&[
+        "--format",
+        "json",
+        "flow",
+        "video",
+        "orbit",
+        "--first-frame",
+        "a.png",
+        "--ref",
+        "b.png",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(envelope["command"], "flow video");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "invalid_argument");
+
+    let (envelope, _stderr, code) = run_cli(&[
+        "--format",
+        "json",
+        "flow",
+        "status",
+        "--browser-url",
+        "http://127.0.0.1:1",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(envelope["command"], "flow status");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "chrome_unavailable");
+}
+
+#[test]
+fn json_gemini_usage_and_flow_usage_emit_envelopes() {
+    let usage_dir = std::env::temp_dir().join(format!("awc-web-usage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&usage_dir);
+
+    for (cmd_args, expected_cmd) in [
+        (vec!["--format", "json", "gemini", "usage", "--days", "7"], "gemini usage"),
+        (vec!["--format", "json", "flow", "usage", "--days", "30"], "flow usage"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_agentwatcher-cli"))
+            .env("AGENTWATCHER_WEB_USAGE_DIR", &usage_dir)
+            .args(&cmd_args)
+            .output()
+            .expect("spawn agentwatcher-cli");
+        assert_eq!(output.status.code(), Some(0), "{expected_cmd} must exit 0");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let envelope: serde_json::Value =
+            serde_json::from_str(stdout.trim()).expect("valid JSON envelope");
+        assert_eq!(envelope["command"], expected_cmd);
+        assert_eq!(envelope["ok"], true);
+        assert!(envelope["error"].is_null());
+        assert!(envelope["data"]["gemini"].is_object());
+        assert!(envelope["data"]["flow"].is_object());
+        assert!(envelope["data"]["quota"].is_object());
+    }
+
+    let _ = std::fs::remove_dir_all(&usage_dir);
+}

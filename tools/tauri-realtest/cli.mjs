@@ -90,6 +90,10 @@ const aliasToFlow = new Map([
   ['filters', 'filtering'],
   ['筛选', 'filtering'],
   ['主面板筛选', 'filtering'],
+  ['web-quota', 'web-quota'],
+  ['chrome-bridge', 'web-quota'],
+  ['web额度', 'web-quota'],
+  ['额度池', 'web-quota'],
 ]);
 
 const flowDisplay = {
@@ -107,6 +111,7 @@ const flowDisplay = {
   'settings-performance': '设置切换性能流程',
   'session-package': '会话打包跨电脑交接流程',
   filtering: '主面板筛选流程',
+  'web-quota': 'Chrome 桥接与 Web 额度池流程',
 };
 
 const args = parseArgs(process.argv.slice(2));
@@ -228,6 +233,8 @@ try {
       await runStep('右键打包会话并验证交接包', () => runSessionPackageFlow());
     } else if (flow === 'filtering') {
       await runStep('验证主面板 provider、搜索、空状态和 todo workspace 过滤', () => runFilteringFlow());
+    } else if (flow === 'web-quota') {
+      await runStep('验证 Chrome Web 桥接状态与 Web 额度池面板', () => runWebQuotaFlow());
     }
   }
 
@@ -359,6 +366,7 @@ async function launchRuntime(port) {
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
     WEBVIEW2_USER_DATA_FOLDER: profileDir,
     AGENTWATCHER_DEBUG_SILENT: silentDebug ? '1' : '0',
+    AGENTWATCHER_DISABLE_EMBEDDED_CHROME_RELAY: '1',
   };
 
   const devServerReady = await isDevServerReady(devUrl, 5000);
@@ -712,6 +720,10 @@ async function runPerformanceFlow() {
   if (!/Performance|性能|diagnostics|诊断/i.test(text)) {
     throw new Error('性能面板没有出现预期文本。');
   }
+  const webQuotaVisible = await diagnostics.locator('#perfWebQuotaCard').isVisible().catch(() => false);
+  if (!webQuotaVisible) {
+    throw new Error('性能面板缺少 Web 额度池卡片（#perfWebQuotaCard）。');
+  }
   const screenshot = await saveScreenshot(diagnostics, 'performance-window.png');
 
   return {
@@ -720,8 +732,68 @@ async function runPerformanceFlow() {
     新窗口: !pagesBefore.has(diagnostics),
     点击前ariaPressed: pressedBefore,
     点击后ariaPressed: await toggle.getAttribute('aria-pressed').catch(() => ''),
+    Web额度池可见: webQuotaVisible,
     可见文本片段: text.slice(0, 180),
     截图: screenshot,
+  };
+}
+
+async function runWebQuotaFlow() {
+  const main = await getMainPage();
+  await assertTauriPage(main, '主窗口');
+  await ensureWatcherSurface(main);
+
+  // 1. Verify footer Chrome bridge pill is rendered in main window
+  const pill = main.locator('#chromeBridgePill');
+  await pill.waitFor({ state: 'visible', timeout: 10000 });
+  const pillText = (await pill.innerText()).trim();
+
+  // 2. Open Settings panel and verify Chrome Web Bridge group is populated from real Tauri backend
+  const settingsPanel = main.locator('#settingsPanel');
+  if (await settingsPanel.isHidden()) {
+    await main.locator('#settingsToggle').click({ force: true });
+    await settingsPanel.waitFor({ state: 'visible', timeout: 10000 });
+  }
+  const settingsBridge = main.locator('#chromeBridgeGroup');
+  await settingsBridge.waitFor({ state: 'visible', timeout: 10000 });
+  await settingsBridge.scrollIntoViewIfNeeded();
+  await main.waitForFunction(() => {
+    const t = document.querySelector('#chromeBridgeStatus')?.textContent?.trim() || '';
+    return t.length > 0 && !/^(Checking|检查中)/i.test(t);
+  }, null, { timeout: 10000 });
+  const settingsStatusText = (await main.locator('#chromeBridgeStatus').innerText()).trim();
+  const settingsScreenshot = await saveScreenshot(main, 'web-quota-settings.png');
+  await main.locator('#settingsToggle').click({ force: true });
+  await settingsPanel.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+
+  // 3. Click the footer Chrome pill to open Performance/Web-Quota diagnostics surface and verify real quota data
+  await pill.click({ force: true });
+  const surface = await waitForPerformanceSurface(main, 30000);
+  const diagnostics = surface.page;
+  await assertTauriPage(diagnostics, surface.label);
+  await diagnostics.locator('#perfWebQuotaCard').waitFor({ state: 'visible', timeout: 10000 });
+  await diagnostics.waitForFunction(() => {
+    const badge = document.querySelector('#perfChromeBridgeText')?.textContent?.trim() || '';
+    const flow = document.querySelector('#perfFlowQuotaExplain')?.textContent?.trim() || '';
+    const gem = document.querySelector('#perfGeminiQuotaExplain')?.textContent?.trim() || '';
+    return badge.length > 0 && !/^(Checking|检查中)/i.test(badge) && flow !== '--' && gem !== '--';
+  }, null, { timeout: 10000 });
+  const quotaSnapshot = await diagnostics.evaluate(() => ({
+    chromeBadge: document.querySelector('#perfChromeBridgeText')?.textContent?.trim() || '',
+    flowValue: document.querySelector('#perfFlowQuotaValue')?.textContent?.trim() || '',
+    flowExplain: document.querySelector('#perfFlowQuotaExplain')?.textContent?.trim() || '',
+    geminiValue: document.querySelector('#perfGeminiQuotaValue')?.textContent?.trim() || '',
+    geminiExplain: document.querySelector('#perfGeminiQuotaExplain')?.textContent?.trim() || '',
+  }));
+  const panelScreenshot = await saveScreenshot(diagnostics, 'web-quota-panel.png');
+
+  return {
+    底部状态胶囊: pillText,
+    设置页桥接状态: settingsStatusText,
+    额度池面板: quotaSnapshot,
+    打开方式: surface.mode,
+    设置截图: settingsScreenshot,
+    面板截图: panelScreenshot,
   };
 }
 

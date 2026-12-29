@@ -27,6 +27,8 @@ use tauri::{Emitter, Manager};
 pub mod orchestration;
 pub mod plugin_catalog;
 pub mod plugin_state;
+pub mod web_chrome;
+pub mod web_flow;
 pub mod web_gemini;
 pub mod workflow;
 
@@ -1307,6 +1309,25 @@ fn emit_sessions_changed(app_handle: &tauri::AppHandle, emitted_ms: u64) {
     clear_opencode_scan_cache();
     clear_zcode_scan_cache();
     let _ = app_handle.emit(SESSIONS_CHANGED_EVENT, emitted_ms);
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+fn get_chrome_bridge_status() -> web_chrome::bridge::ChromeBridgeRuntimeStatus {
+    web_chrome::bridge::get_bridge_runtime_status()
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+fn reconnect_chrome_bridge() -> web_chrome::bridge::ChromeBridgeRuntimeStatus {
+    web_chrome::bridge::request_embedded_relay_reconnect();
+    web_chrome::bridge::get_bridge_runtime_status()
+}
+
+#[cfg(feature = "gui")]
+#[tauri::command]
+fn get_web_usage_summary(days: Option<u64>) -> web_chrome::ledger::WebUsageSummary {
+    web_chrome::ledger::summarize_usage(None, days.unwrap_or(7))
 }
 
 #[cfg(feature = "gui")]
@@ -6533,6 +6554,9 @@ pub fn run() {
             set_plugin_enabled,
             get_orchestration_status,
             get_bridge_status,
+            get_chrome_bridge_status,
+            reconnect_chrome_bridge,
+            get_web_usage_summary,
             install_bridge,
             get_debug_runtime_state,
             set_window_always_on_top
@@ -6571,6 +6595,7 @@ pub fn run() {
             }
 
             auto_install_bridge_on_startup();
+            web_chrome::bridge::start_embedded_relay_supervisor();
             start_session_file_watcher(app.handle().clone());
 
             Ok(())
@@ -6592,6 +6617,7 @@ pub fn run() {
         ) {
             shutdown_codex_app_server();
             shutdown_opencode_web_server();
+            web_chrome::bridge::stop_embedded_relay_supervisor();
         }
     });
 }
