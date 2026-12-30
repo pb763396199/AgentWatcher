@@ -1,31 +1,32 @@
 # Changelog
 
-## v0.1.14 - 2026-12-29
+## v0.1.14 - 2026-12-30
 
 - **新增 Google Flow 零拷贝创意工作室 CLI 管线（`agentwatcher-cli flow`）**：抽出共享底盘 `src-tauri/src/web_chrome/` 并新增独立模块 `src-tauri/src/web_flow/`（纯 Rust、零 GUI / Antigravity / MCP / Node 依赖），经共享本机 Chrome CDP 转发层直接驱动已登录的 Google Flow（Ultra 独立点数池）：
   - `flow connect` / `disconnect`：与 `gemini connect` 共用同一条已授权 Chrome WebSocket 连接。
   - `flow status [--account <n>]`：只读探测多账号 `/u/<n>/`、登录态、默认复用项目、官方精确剩余点数与重置时间（0 点数）。
   - `flow image`：直连 `/image` 模式（跳过对话智能体），支持 Nano Banana 3 / 2.1 / 2 Lite、最多 14 张 `--ref` 零拷贝参考图直传（含首次版权弹窗自动确认与选择器逐项挂载）、1K / 2K / 4K（含详情页 4K 下载菜单回退）、trusted CDP 点击提交与原生 `Browser.setDownloadBehavior` 二进制零拷贝落盘。
   - `flow video`：支持 `/video`（Omni 1.2 Flash / Veo 3.1 Lite / `--ref`）与首尾帧自动切换 `/animate`（`--first-frame` / `--last-frame`）；默认 `--count 1` 防双倍扣点，内置 `--dry-run`（0 点数预检）与 `--max-credits <n>` 预算护栏，扣费命令绝不自动重试。
-- **根治 Chrome 反复弹「允许远程调试」**：
-  - 将 `web_chrome/bridge.rs` 重构为纯无状态原始 CDP 帧中继协议 v2（`op: "cdp.session"`，剥离全部 Gemini / Flow 业务逻辑），后续升级或重编译 CLI 无需重启已授权连接；Windows 独立拉起时优先 `CREATE_BREAKAWAY_FROM_JOB` 脱离父终端 Job Object。
+- **根治 Chrome 反复弹「允许远程调试」与跨宿主桥接隔离**：
+  - 将 `web_chrome/bridge.rs` 重构为纯无状态原始 CDP 帧中继协议 v2（`op: "cdp.session"`，剥离全部 Gemini / Flow 业务逻辑），后续升级或重编译 CLI 无需重启已授权连接；独立 CLI 桥接启动时加文件锁防并发重复弹窗、复制到 `web-chrome\runtime\<sha>\` 不可变路径避免 Windows 锁文件，并优先 `CREATE_BREAKAWAY_FROM_JOB` 脱离父终端 Job Object。
+  - **跨宿主共享与按需自启**：`bridge.json` 统一迁至 `%LOCALAPPDATA%\AgentWatcher\web-chrome\bridge.json`（向后兼容旧 `%TEMP%`），修复 Orca 等覆写 `%TEMP%` 的隔离宿主读不到桥接的问题；桌面端未启动时，`agentwatcher-cli` 执行 `gemini` / `flow` 命令会自动按需拉起独立常驻 CLI 桥接，彻底不依赖桌面端运行。
   - 将该纯中继守护内置进 `AgentWatcher.exe` 桌面端（启动自动挂载、退出自动清理），内置防打扰退避（用户拒绝/超时或显式 `disconnect` 后不再对同一 Chrome 实例反复弹框）；通过 `AGENTWATCHER_DISABLE_EMBEDDED_CHROME_RELAY=1` 供隔离自动化测试静默运行。
 - **根治连续调用多开新页签与垃圾项目堆积**：
   - 新增持久化状态 `src-tauri/src/web_chrome/state.rs`（`%LOCALAPPDATA%\AgentWatcher\web-chrome\state.json`），固定复用单个工作页签 ID 与默认 Google Flow 项目（首次自动命名为 `AgentWatcher Studio`）。
   - Google Flow 优先接管已开页签或原地复用固定工作页签；Gemini 非 `--temporary` 调用原地复用固定后台页签（`Page.navigate`），`--temporary` 隐私对话仍保持用完即关。
 - **网页端开销账本 & 额度观测（CLI + 桌面端 UI）**：
   - 新增 `src-tauri/src/web_chrome/ledger.rs`（`%LOCALAPPDATA%\AgentWatcher\web-usage\ledger.jsonl` 与 `quota-snapshot.json`）：Google Flow 精确记录官方剩余点数、重置时间与生成前后实测净扣 `creditsDelta`；Gemini 网页端诚实记录真实请求计数、按模型/模式分布、估算输入/输出与替主控省下的本地 Token，以及捕获到的页面限额提醒。
-  - 新增只读 CLI 命令 `agentwatcher-cli gemini usage [--days <n>]` 与 `agentwatcher-cli flow usage [--days <n>]`，内嵌用法技能升至 **v11**。
+  - 新增只读 CLI 命令 `agentwatcher-cli gemini usage [--days <n>]` 与 `agentwatcher-cli flow usage [--days <n>]`，内嵌用法技能升至 **v12**（明确不依赖桌面端，按需自启独立 CLI 桥接）。
   - 桌面端 UI（[ui/index.html](ui/index.html)）新增主窗口底栏 Chrome 桥接状态胶囊、设置面板「Chrome Web 桥接」状态与一键重连，以及性能诊断窗口「Web 额度池（近 7 天）」卡片（中英双语、明暗双主题），接入后端 Tauri 命令 `get_chrome_bridge_status`、`reconnect_chrome_bridge`、`get_web_usage_summary`。
 - **扩展真实桌面壳与 Mock-CDP 测试工具**：
-  - 新增 `src-tauri/tests/web_flow_integration.rs`，并在 `web_gemini_integration.rs` 中补充纯 CDP 中继 v2、零多开页签复用与账本落盘验证。
+  - 新增 `src-tauri/tests/web_flow_integration.rs` 及真实二进制跨 `%TEMP%` 自动起桥接契约测试 `json_gemini_status_auto_starts_cli_bridge_and_reuses_across_different_temp_dirs`，并在 `web_gemini_integration.rs` 中补充纯 CDP 中继 v2、零多开页签复用与账本落盘验证。
   - `tools/tauri-realtest/cli.mjs` 新增 `web-quota`（`额度池` / `chrome-bridge`）真实 Tauri WebView2 交互流程，并在 `performance` 流程中校验 `#perfWebQuotaCard` 渲染与零页面报错。
 
 发布包：`AgentWatcher-v0.1.14-windows-x64.zip`
 
-SHA256：`715A08666EF9A0881C716C7BE98DE48C3744FED48E20CDFB9FC6B5B5EA0AAB28`
+SHA256：`DAD6BD4DCD2A4FDF7CC1C12CC701CB8A1C3E6706245B3F50A9281308AD99CFF9`
 
-验证：`cargo check --no-default-features --bin agentwatcher-cli` 通过；`cargo check --bin agentwatcher` 通过；`cargo test --no-default-features --lib`（212 通过、2 ignored）与 `--test web_gemini_integration --test web_flow_integration --test cli_taxonomy --test cli_contract`（4 + 3 + 24 + 19 全绿）通过；`node --check vscode-agentwatcher-bridge\extension.js` 通过；`npm run test:tauri:flow -- smoke web-quota --isolated-runtime` 与 `performance web-quota --isolated-runtime`（真实 Tauri WebView2 壳，0 页面错误，并目视核验主窗口、设置面板与性能诊断窗口截图）通过；`npm run package:exe` 打包通过，随包 `agentwatcher-cli.exe` 实测 `0.1.14` 且内嵌 `docVersion 11`（7 个已装 AI 宿主全部升级完成）；真机 Chrome 端到端实测 Google Flow `/image` 零参考图与 3 张 `--ref` 实图生成 2K（`2720×1530`）0 点数落盘通过。已知限制：Bridge 版本保持独立 `0.1.12`。
+验证：`cargo check --no-default-features --bin agentwatcher-cli` 通过；`cargo check --bin agentwatcher` 通过；`cargo test --no-default-features --lib`（213 通过、2 ignored）与 `--test web_gemini_integration --test web_flow_integration --test cli_taxonomy --test cli_contract`（4 + 3 + 24 + 20 全绿，含跨 `%TEMP%` 自动拉起常驻桥接契约测试）通过；`node --check vscode-agentwatcher-bridge\extension.js` 与 `node .tmp\bridge-handoff-routing-test.cjs` 通过；`npm run test:tauri:flow -- smoke web-quota --isolated-runtime` 与 `performance web-quota --isolated-runtime`（真实 Tauri WebView2 壳，0 页面错误，并目视核验主窗口、设置面板与性能诊断窗口截图）通过；`npm run package:exe` 打包通过，随包 `agentwatcher-cli.exe` 实测 `0.1.14` 且内嵌 `docVersion 12`（7 个已装 AI 宿主全部升级完成）；真机 Chrome 实测覆写 `%TEMP%` 模拟 Orca 隔离环境仍命中 `bridge(...)` 零弹窗，Google Flow `/image` 零参考图与 3 张 `--ref` 实图生成 2K（`2720×1530`）0 点数落盘通过。已知限制：Bridge 版本保持独立 `0.1.12`。
 
 ## v0.1.13 - 2026-12-28
 
