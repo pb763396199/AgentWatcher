@@ -1,7 +1,7 @@
 ---
 name: agentwatcher
 description: 通过 AgentWatcher CLI 开启、接续和测试持久任务：登记已讨论的 roadmap、领取节点、提交 handoff、读取通知并等待人工确认；也可查询本机 AI 会话、用量、导出接续上下文、生成建议回复、生成图片，以及经本机 Chrome 零拷贝调用网页端 Gemini 与 Google Flow（生图/生视频）。用户说用 AgentWatcher 开任务、沿路线施工、测试工作流、查看会话、生成图片或调用网页端 Gemini / Google Flow 时使用。
-version: 11
+version: 12
 ---
 
 # AgentWatcher 任务执行与会话查询
@@ -143,12 +143,13 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 
 `agentwatcher-cli gemini` 直接通过本机 Chrome DevTools Protocol（CDP）连接用户已登录的 Chrome（在 Chrome 地址栏打开 `chrome://inspect/#remote-debugging` 开启远程调试，或传 `--browser-url http://127.0.0.1:9222` / `--ws-endpoint`），**不依赖 Antigravity 或任何 MCP 服务器**，Codex / Claude Code / OpenCode / ZCode / 任意终端脚本均可直接调用。
 
-设计核心是**零双倍 Token** + **一次授权全天免弹窗** + **单工作标签页复用**：
-1. 打开 AgentWatcher 桌面端后会自动在后台常驻纯 CDP 帧转发桥接（未开桌面端时也可跑一次 `agentwatcher-cli gemini connect`），在 Chrome 顶部点一次「允许」后，所有 agent 调 `gemini status` / `gemini ask` 自动复用且升级 CLI 不必重授权。不再需要时可跑 `agentwatcher-cli gemini disconnect`。
-2. 连续非临时调用会原地复用同一个固定的后台 Gemini 工作标签页（不堆积新标签页），每次调用的真实轮次、估算吞吐与替主控省下的本地 Token 会自动记入本地账本，可随时跑 `agentwatcher-cli gemini usage` 查看。
-3. 再跑 `agentwatcher-cli gemini status` 确认连通与登录状态（只读，不消耗额度）。
-2. 需要传整个项目源码时，可先 `agentwatcher-cli gemini pack --dir <目录>` 预检文件数与凭据扫描结果，或直接在 `gemini ask` 上带 `--dir <目录>` / `--file <路径>`（走原生 CDP `DOM.setFileInputFiles` 直传，调用方 agent 无需自己读源码转述）。默认开启凭据扫描，发现疑似 API Key/私钥会拒绝上传，防止泄露。
-3. 跑 `agentwatcher-cli gemini ask "<任务>" --dir <目录> --model carbon --think low --out <方案.md>`：
+设计核心是**零双倍 Token** + **一次授权全天免弹窗** + **不依赖桌面端，按需自启 CLI 桥接** + **单工作标签页复用**：
+1. **绝不要求启动 AgentWatcher 桌面端**：如果桌面端已在运行，会自动复用桌面端托管的纯 CDP 帧转发层；如果桌面端未运行，直接跑 `gemini status` / `gemini ask` / `flow status` / `flow image` 会**自动按需拉起独立常驻 CLI 桥接**（也可显式执行 `agentwatcher-cli gemini connect`），桥接凭证保存在 `%LOCALAPPDATA%\AgentWatcher\web-chrome\bridge.json`（全机跨宿主共享，包括 Orca / Codex / Claude / Antigravity）。只需在 Chrome 顶部点一次「允许」，之后所有 agent 无限次免弹窗复用且升级 CLI 不必重授权。不再需要时可跑 `agentwatcher-cli gemini disconnect`。
+2. 遇到 `chrome_connect_timeout` 时，原因只是 Chrome 顶部弹出的「允许远程调试」无人点击——此时可直接跑 `agentwatcher-cli gemini connect` 拉起 Chrome 前台并提示用户点一次「允许」，**切勿向用户误报“必须启动 AgentWatcher 桌面端才能使用”**。
+3. 连续非临时调用会原地复用同一个固定的后台 Gemini 工作标签页（不堆积新标签页），每次调用的真实轮次、估算吞吐与替主控省下的本地 Token 会自动记入本地账本，可随时跑 `agentwatcher-cli gemini usage` 查看。
+4. 可先跑 `agentwatcher-cli gemini status` 确认连通与登录状态（不消耗模型额度）。
+5. 需要传整个项目源码时，可先 `agentwatcher-cli gemini pack --dir <目录>` 预检文件数与凭据扫描结果，或直接在 `gemini ask` 上带 `--dir <目录>` / `--file <路径>`（走原生 CDP `DOM.setFileInputFiles` 直传，调用方 agent 无需自己读源码转述）。默认开启凭据扫描，发现疑似 API Key/私钥会拒绝上传，防止泄露。
+6. 跑 `agentwatcher-cli gemini ask "<任务>" --dir <目录> --model carbon --think low --out <方案.md>`：
    - 完整原始 Markdown 通过页内复制事件拦截直接写盘到 `--out`（不污染系统剪贴板）；
    - 默认 JSON 信封**不含全文正文**，只返回 `outputPath`、`conversationUrl`、`headings`、`charCount`、`preview`、`elapsedMs`（几十个 Token），调用方按需只读落盘文件的对应章节即可开始施工；需要内联全文时显式加 `--stdout-content`。
    - 支持 `--conversation <链接或ID>` 续聊既有会话、`--temporary` 开临时对话、`--mode canvas` / `deep-research` 切工具模式；内置 `--stall-timeout` 看门狗（默认 90 秒无新增输出自动停止，避免深度思考假死）。
@@ -161,7 +162,7 @@ Tauri 工作流窗口只读，不要把按钮或窗口状态当作控制面；�
 
 ## 调用 Google Flow
 
-`agentwatcher-cli flow` 与 `gemini` 共用同一个本机常驻 Chrome CDP 桥接进程（`flow connect` / `gemini connect` 任跑其一并点一次 Chrome「允许」，两边即可无感复用）。
+`agentwatcher-cli flow` 与 `gemini` 共用同一个全机常驻 Chrome CDP 转发层，**同样不要求启动 AgentWatcher 桌面端**（桌面端开着则自动复用，未开则 `flow status` / `flow image` / `flow video` 或 `flow connect` 自动按需拉起独立 CLI 常驻桥接，全机只需在 Chrome 点一次「允许」）。
 
 工作模式与零拷贝保障：
 1. **多账号自动定位 + 单工作标签页与默认项目复用**：优先使用 `--project <含 /u/n/ 的链接>` → 持久化的默认复用项目（首次自动创建并命名为 `AgentWatcher Studio`）→ `--account <n>` → 环境变量 `AGENTWATCHER_FLOW_ACCOUNT` → 自动复用 Chrome 中已打开的 `flow.google.com/u/<n>/` 标签页（回退 `gemini.google.com/u/<n>/`）。全程复用单个固定工作标签页，连续调用绝不多开新页签或堆砌垃圾项目。先跑 `agentwatcher-cli flow status`（0 点数）或 `agentwatcher-cli flow usage` 核对官方精确剩余点数与重置时间。
@@ -217,5 +218,5 @@ CLI 不联网、不监听端口，只读本机数据源；AgentWatcher 没有可
 - 写盘命令：`handoff export` 写系统临时目录的 `AgentWatcher\handoff-sources\`（每次导出生成新文件），对 `.jsonl.zst` 归档取正文时在同目录写解压副本；全历史 `session list`（`--active-days 0` 或 `--include-archived`）写 `AgentWatcher\cli-scan-cache\` 下的跨进程扫描缓存（120 秒有效）；`skill install` / `skill remove` 只动宿主的 `agentwatcher` 技能目录；`imagegen generate` 写 `--out` 指定路径，缺省写系统临时目录 `AgentWatcher\imagegen\`；`gemini pack` 写 `--out-dir` 或系统临时目录 `AgentWatcher\web-gemini\bundles\`；`gemini ask` 写 `--out` 或系统临时目录 `AgentWatcher\web-gemini\`；`flow image` / `flow video` 写 `--out` 或系统临时目录 `AgentWatcher\web-flow\outputs\`。
 - 计费命令：`suggest generate` 不写盘，但会真实调用外部模型、消耗该 agent 账号的用量。不要在一个循环里反复调用；同一条会话要换一条建议时加 `--avoid <上一条>`，而不是重试。两条通道的 token 口径不同：采样送整段历史，exec 只送尾部 4 轮，长会话用 exec 更省。`--via codex` 走的是 Codex 账号，即使源会话属于别的 agent。`imagegen generate` 与它同级计费：走 Codex 账号、产生编排 token 用量，批量出图逐张调用即可。`gemini ask` 消耗 Chrome 登录账号的网页端 Gemini 独立额度，适合低频重脑力/大上下文任务，禁止高并发猛刷。`flow image` / `flow video` 消耗 Chrome 登录账号的独立 Google Flow 点数池（Ultra 下 Nano Banana 3 常规出图可能为 0 点数，视频生成会实扣点数），提交前可用 `--dry-run` / `--max-credits` 把关，禁止并发猛刷。
 - 要最新状态就重新执行 `session list`。全历史模式的同参数查询 120 秒内可能读到缓存快照，需要确保重新扫描时加 `--no-cache`；默认 7 天窗口的查询不缓存。
-- 原有会话查询不启动后台服务；工作流命令会按需启动任务服务，不要求 AgentWatcher 桌面程序运行。`node.launch` 和 `review.launch` 会真实调用 Codex 并产生用量。
+- 原有会话查询不启动后台服务；`workflow` 任务命令与 `gemini` / `flow` 网页命令均支持**不依赖 AgentWatcher 桌面端运行**，未检测到运行中的对应服务时会自动按需拉起独立 CLI 常驻后台进程（可用 `service stop` / `gemini disconnect` 关闭）。`node.launch` 和 `review.launch` 会真实调用 Codex 并产生用量。
 - 宿主里装的技能副本可能落后于当前程序版本：`skill list` 报 `outdated` 时用 `skill install` 覆盖升级，装完再按新版命令用。

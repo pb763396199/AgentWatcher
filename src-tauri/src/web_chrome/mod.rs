@@ -146,8 +146,25 @@ impl WebChromeError {
     }
 }
 
+fn should_auto_start_cli_bridge() -> bool {
+    if std::env::var("AGENTWATCHER_NO_AUTO_BRIDGE")
+        .ok()
+        .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().eq_ignore_ascii_case("agentwatcher-cli")))
+        .unwrap_or(false)
+}
+
 /// Prefer connecting through the active pure CDP relay (zero Chrome Allow popups!) unless the
 /// caller explicitly overrode `--ws-endpoint` / `--browser-url` / `--user-data-dir`.
+/// When invoked from `agentwatcher-cli` and no desktop/CLI relay is running yet, automatically
+/// starts a standalone persistent CLI relay on demand (matching `workflow`'s auto-start behavior)
+/// so users NEVER have to launch AgentWatcher desktop app or approve Chrome on every command.
 pub fn connect_preferred(
     options: &ChromeTargetOptions,
     handshake_timeout: Duration,
@@ -155,6 +172,23 @@ pub fn connect_preferred(
     if !options.has_explicit_override() {
         if let Some(res) = bridge::try_open_relay_session() {
             return res;
+        }
+        if should_auto_start_cli_bridge() {
+            let wait_secs = handshake_timeout.as_secs().max(15);
+            match bridge::connect_bridge(options, Some(wait_secs)) {
+                Ok(_) => {
+                    if let Some(res) = bridge::try_open_relay_session() {
+                        return res;
+                    }
+                }
+                Err(WebChromeError::IoError { .. }) => {
+                    // If process spawning is blocked in a restricted sandbox, fall back to direct CDP.
+                }
+                Err(err) => {
+                    // Surface Chrome unavailable / timeout directly instead of double-prompting Chrome.
+                    return Err(err);
+                }
+            }
         }
     }
     let (resolved, cdp) = connect_direct(options, handshake_timeout)?;

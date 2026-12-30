@@ -184,7 +184,7 @@ npm run dev:ui
 
 ### 无副作用承诺
 
-CLI 进程默认不启动常驻后台服务：Codex 会话走本地会话文件扫描（`~/.codex/sessions`），不拉起 Codex app-server；执行结束进程即退出，不驻留（仅显式执行 `gemini connect` / `flow connect` 或工作流命令时按需拉起对应常驻桥接/服务，可用 `gemini disconnect` / `flow disconnect` / `service stop` 关闭；若 AgentWatcher 桌面端正在运行则自动由桌面端托管 Chrome CDP 转发层）。会写盘的只有声明过的几类：`skill install / remove` 只写指定技能目录；`handoff export` 与 `.jsonl.zst` 解压副本写系统临时目录 `AgentWatcher\handoff-sources\`；全历史 `session list` 写 `AgentWatcher\cli-scan-cache\` 跨进程缓存（120 秒有效）；`imagegen generate` 写 `--out` 路径或缺省的 `AgentWatcher\imagegen\`；`gemini pack / ask` 写 `--out-dir` / `--out` 或 `AgentWatcher\web-gemini\`（`ask --dir` 自动临时分卷用完即删）；`flow image / video` 写 `--out` 或 `AgentWatcher\web-flow\outputs\`；网页端状态与账本写用户本地数据目录 `AgentWatcher\web-chrome\state.json` 与 `AgentWatcher\web-usage\`；工作流命令按需写工作流服务数据目录。
+CLI 进程默认不启动常驻后台服务：Codex 会话走本地会话文件扫描（`~/.codex/sessions`），不拉起 Codex app-server；执行结束进程即退出，不驻留（仅执行 `gemini` / `flow` 网页命令或 `workflow` 任务命令且未检测到运行中服务时，会自动按需拉起独立 CLI 常驻桥接/服务，可用 `gemini disconnect` / `flow disconnect` / `service stop` 关闭；若 AgentWatcher 桌面端正在运行则自动复用桌面端托管的 Chrome CDP 转发层）。会写盘的只有声明过的几类：`skill install / remove` 只写指定技能目录；`handoff export` 与 `.jsonl.zst` 解压副本写系统临时目录 `AgentWatcher\handoff-sources\`；全历史 `session list` 写 `AgentWatcher\cli-scan-cache\` 跨进程缓存（120 秒有效）；`imagegen generate` 写 `--out` 路径或缺省的 `AgentWatcher\imagegen\`；`gemini pack / ask` 写 `--out-dir` / `--out` 或 `AgentWatcher\web-gemini\`（`ask --dir` 自动临时分卷用完即删）；`flow image / video` 写 `--out` 或 `AgentWatcher\web-flow\outputs\`；网页端桥接凭证、固定页签状态与账本统一写用户本地数据目录 `AgentWatcher\web-chrome\`（含 `bridge.json` / `state.json`）与 `AgentWatcher\web-usage\`（跨 Orca / Codex / Claude 等隔离宿主共享）；工作流命令按需写工作流服务数据目录。
 
 ### 给 AI 宿主装用法技能
 

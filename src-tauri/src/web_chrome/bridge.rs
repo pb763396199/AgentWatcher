@@ -10,8 +10,9 @@ use crate::web_chrome::chrome;
 use crate::web_chrome::{ChromeTargetOptions, WebChromeError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -79,6 +80,24 @@ pub struct ChromeBridgeRuntimeStatus {
     pub flow_tab_count: usize,
 }
 
+fn has_explicit_bridge_file_env() -> bool {
+    for key in [
+        "AGENTWATCHER_CHROME_BRIDGE_FILE",
+        "AGENTWATCHER_GEMINI_BRIDGE_FILE",
+    ] {
+        if let Ok(custom) = env::var(key) {
+            if !custom.trim().is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Persistent cross-host path for `bridge.json` (`%LOCALAPPDATA%\AgentWatcher\web-chrome\bridge.json`
+/// on Windows, `~/.agentwatcher/web-chrome/bridge.json` on Unix). Using the user's app-data dir
+/// instead of `%TEMP%` ensures sandboxed/isolated agent hosts (e.g. Orca, Codex, Claude) that
+/// override `%TEMP%` still discover and share the exact same live Chrome CDP relay.
 pub fn bridge_card_path() -> PathBuf {
     for key in [
         "AGENTWATCHER_CHROME_BRIDGE_FILE",
@@ -91,6 +110,10 @@ pub fn bridge_card_path() -> PathBuf {
             }
         }
     }
+    crate::web_chrome::state::web_chrome_data_dir().join("bridge.json")
+}
+
+fn legacy_temp_bridge_card_path() -> PathBuf {
     env::temp_dir()
         .join("AgentWatcher")
         .join("web-chrome")
@@ -104,9 +127,28 @@ fn legacy_gemini_bridge_card_path() -> PathBuf {
         .join("bridge.json")
 }
 
+fn read_bridge_card_with_path() -> Option<(PathBuf, BridgeCard)> {
+    let primary = bridge_card_path();
+    if let Ok(raw) = fs::read(&primary) {
+        if let Ok(card) = serde_json::from_slice::<BridgeCard>(&raw) {
+            return Some((primary, card));
+        }
+    }
+    if !has_explicit_bridge_file_env() {
+        let legacy = legacy_temp_bridge_card_path();
+        if legacy != primary {
+            if let Ok(raw) = fs::read(&legacy) {
+                if let Ok(card) = serde_json::from_slice::<BridgeCard>(&raw) {
+                    return Some((legacy, card));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn read_bridge_card() -> Option<BridgeCard> {
-    let raw = fs::read(bridge_card_path()).ok()?;
-    serde_json::from_slice(&raw).ok()
+    read_bridge_card_with_path().map(|(_, card)| card)
 }
 
 fn write_bridge_card(card: &BridgeCard) -> Result<(), WebChromeError> {
@@ -259,11 +301,11 @@ fn error_from_wire(code: &str, detail: String) -> WebChromeError {
 /// Open a raw exclusive CDP session (`op: "cdp.session"`) through the active local relay.
 /// Returns `None` if no healthy relay is running, allowing transparent fallback to direct connect.
 pub fn try_open_relay_session() -> Option<Result<(String, CdpClient), WebChromeError>> {
-    let card = read_bridge_card()?;
+    let (card_path, card) = read_bridge_card_with_path()?;
     let mut stream = match connect_loopback(card.port, Duration::from_secs(15)) {
         Ok(s) => s,
         Err(_) => {
-            let _ = fs::remove_file(bridge_card_path());
+            let _ = fs::remove_file(&card_path);
             return None;
         }
     };
@@ -278,13 +320,13 @@ pub fn try_open_relay_session() -> Option<Result<(String, CdpClient), WebChromeE
     };
     line.push('\n');
     if stream.write_all(line.as_bytes()).is_err() {
-        let _ = fs::remove_file(bridge_card_path());
+        let _ = fs::remove_file(&card_path);
         return None;
     }
     let (resp_line, leftover) = match read_single_line_with_leftover(&mut stream, 1024 * 1024) {
         Ok(r) => r,
         Err(WebChromeError::ChromeUnavailable { .. }) => {
-            let _ = fs::remove_file(bridge_card_path());
+            let _ = fs::remove_file(&card_path);
             return None;
         }
         Err(err) => return Some(Err(err)),
@@ -403,7 +445,7 @@ pub fn start_embedded_relay_supervisor() {
                 suppressed_ws = None;
             }
             // If any healthy v2 relay (ours or external) is already running, stay quiet.
-            if let Some(card) = read_bridge_card() {
+            if let Some((card_path, card)) = read_bridge_card_with_path() {
                 if card.relay_protocol >= 2
                     && control_call(&card, "ping", Duration::from_secs(3)).is_ok()
                 {
@@ -413,7 +455,7 @@ pub fn start_embedded_relay_supervisor() {
                 if card.relay_protocol < 2 {
                     let _ = control_call(&card, "shutdown", Duration::from_secs(2));
                 }
-                let _ = fs::remove_file(bridge_card_path());
+                let _ = fs::remove_file(&card_path);
             }
 
             let opts = ChromeTargetOptions::default();
@@ -472,56 +514,140 @@ fn sleep_interruptible(total: Duration) {
     }
 }
 
+fn acquire_bridge_startup_lock(wait_secs: u64) -> Option<File> {
+    let lock_path = bridge_card_path().with_extension("lock");
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(wait_secs.clamp(5, 65));
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(60)),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Copy `agentwatcher-cli` to an immutable hashed runtime path before spawning the long-lived
+/// background bridge daemon so Windows upgrades never hit `os error 32` binary locks.
+fn resolve_bridge_spawn_exe(current_exe: &Path) -> PathBuf {
+    if current_exe.file_stem().and_then(|s| s.to_str()) != Some("agentwatcher-cli") {
+        return current_exe.to_path_buf();
+    }
+    let Ok(bytes) = fs::read(current_exe) else {
+        return current_exe.to_path_buf();
+    };
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let short = &digest[..16.min(digest.len())];
+    let file_name = current_exe
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "agentwatcher-cli.exe".into()
+            } else {
+                "agentwatcher-cli".into()
+            }
+        });
+    let runtime_dir = crate::web_chrome::state::web_chrome_data_dir()
+        .join("runtime")
+        .join(short);
+    let target = runtime_dir.join(file_name);
+    if target.is_file() {
+        return target;
+    }
+    if fs::create_dir_all(&runtime_dir).is_err() {
+        return current_exe.to_path_buf();
+    }
+    let tmp = target.with_extension(format!("tmp-{}", std::process::id()));
+    if fs::write(&tmp, &bytes).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700));
+        }
+        if fs::rename(&tmp, &target).is_ok() || target.is_file() {
+            let _ = fs::remove_file(&tmp);
+            return target;
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    current_exe.to_path_buf()
+}
+
+fn reuse_healthy_bridge_if_running() -> Option<BridgeConnectResult> {
+    let (card_path, card) = read_bridge_card_with_path()?;
+    if let Ok(val) = control_call(&card, "ping", Duration::from_secs(10)) {
+        if card.relay_protocol >= 2 {
+            return Some(BridgeConnectResult {
+                connected: true,
+                already_running: true,
+                pid: card.pid,
+                port: card.port,
+                endpoint_source: card.endpoint_source,
+                chrome_version: val
+                    .get("chromeVersion")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or(card.chrome_version),
+                gemini_tab_count: val
+                    .get("geminiTabCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize,
+                flow_tab_count: val
+                    .get("flowTabCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize,
+            });
+        }
+        // Upgrade old v1 non-relay bridge cleanly.
+        let _ = control_call(&card, "shutdown", Duration::from_secs(3));
+    }
+    let _ = fs::remove_file(&card_path);
+    None
+}
+
 /// Start (or reuse) the persistent background Chrome CDP relay shared by Gemini and Flow.
 pub fn connect_bridge(
     options: &ChromeTargetOptions,
     wait_secs: Option<u64>,
 ) -> Result<BridgeConnectResult, WebChromeError> {
-    if let Some(card) = read_bridge_card() {
-        if let Ok(val) = control_call(&card, "ping", Duration::from_secs(10)) {
-            if card.relay_protocol >= 2 {
-                return Ok(BridgeConnectResult {
-                    connected: true,
-                    already_running: true,
-                    pid: card.pid,
-                    port: card.port,
-                    endpoint_source: card.endpoint_source,
-                    chrome_version: val
-                        .get("chromeVersion")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .or(card.chrome_version),
-                    gemini_tab_count: val
-                        .get("geminiTabCount")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize,
-                    flow_tab_count: val
-                        .get("flowTabCount")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize,
-                });
-            }
-            // Upgrade old v1 non-relay bridge cleanly.
-            let _ = control_call(&card, "shutdown", Duration::from_secs(3));
-        }
-        let _ = fs::remove_file(bridge_card_path());
+    if let Some(existing) = reuse_healthy_bridge_if_running() {
+        return Ok(existing);
+    }
+
+    let wait_secs_val = wait_secs.unwrap_or(DEFAULT_CONNECT_WAIT_SECS);
+    // Serialize concurrent CLI auto-start attempts so parallel sessions never double-prompt Chrome.
+    let _startup_lock = acquire_bridge_startup_lock(wait_secs_val);
+    if let Some(existing) = reuse_healthy_bridge_if_running() {
+        return Ok(existing);
     }
 
     let _ = chrome::resolve_chrome_endpoint(options)?;
-    let _ = fs::remove_file(legacy_gemini_bridge_card_path());
-
-    let ready_file = env::temp_dir()
-        .join("AgentWatcher")
-        .join("web-chrome")
-        .join(format!("ready-{}.json", uuid::Uuid::new_v4()));
-    if let Some(parent) = ready_file.parent() {
-        let _ = fs::create_dir_all(parent);
+    if !has_explicit_bridge_file_env() {
+        let _ = fs::remove_file(legacy_temp_bridge_card_path());
+        let _ = fs::remove_file(legacy_gemini_bridge_card_path());
     }
 
-    let exe = env::current_exe().map_err(|err| WebChromeError::IoError {
+    let ready_dir = bridge_card_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(crate::web_chrome::state::web_chrome_data_dir);
+    let _ = fs::create_dir_all(&ready_dir);
+    let ready_file = ready_dir.join(format!("ready-{}.json", uuid::Uuid::new_v4()));
+
+    let current_exe = env::current_exe().map_err(|err| WebChromeError::IoError {
         detail: format!("无法获取当前可执行文件路径：{err}"),
     })?;
-    let wait_secs_val = wait_secs.unwrap_or(DEFAULT_CONNECT_WAIT_SECS);
+    let exe = resolve_bridge_spawn_exe(&current_exe);
     let build_cmd = |extra_flags: u32| -> Command {
         let mut cmd = Command::new(&exe);
         cmd.args(["gemini", "bridge", "--ready-file"])
@@ -645,7 +771,7 @@ pub fn connect_bridge(
 
 /// Stop the persistent background Chrome CDP relay if running.
 pub fn disconnect_bridge() -> Result<BridgeDisconnectResult, WebChromeError> {
-    let Some(card) = read_bridge_card() else {
+    let Some((card_path, card)) = read_bridge_card_with_path() else {
         return Ok(BridgeDisconnectResult {
             stopped: true,
             was_running: false,
@@ -654,8 +780,12 @@ pub fn disconnect_bridge() -> Result<BridgeDisconnectResult, WebChromeError> {
     };
     let pid = card.pid;
     let res = control_call(&card, "shutdown", Duration::from_secs(5));
+    let _ = fs::remove_file(&card_path);
     let _ = fs::remove_file(bridge_card_path());
-    let _ = fs::remove_file(legacy_gemini_bridge_card_path());
+    if !has_explicit_bridge_file_env() {
+        let _ = fs::remove_file(legacy_temp_bridge_card_path());
+        let _ = fs::remove_file(legacy_gemini_bridge_card_path());
+    }
     match res {
         Ok(_) => Ok(BridgeDisconnectResult {
             stopped: true,
@@ -1106,5 +1236,26 @@ mod tests {
         assert!(constant_time_eq(b"secret-token-123", b"secret-token-123"));
         assert!(!constant_time_eq(b"secret-token-123", b"secret-token-124"));
         assert!(!constant_time_eq(b"short", b"longer"));
+    }
+
+    #[test]
+    fn default_bridge_card_lives_in_shared_app_data_not_temp() {
+        let saved_chrome = env::var_os("AGENTWATCHER_CHROME_BRIDGE_FILE");
+        let saved_gemini = env::var_os("AGENTWATCHER_GEMINI_BRIDGE_FILE");
+        env::remove_var("AGENTWATCHER_CHROME_BRIDGE_FILE");
+        env::remove_var("AGENTWATCHER_GEMINI_BRIDGE_FILE");
+
+        let path = bridge_card_path();
+        assert_eq!(
+            path,
+            crate::web_chrome::state::web_chrome_data_dir().join("bridge.json")
+        );
+
+        if let Some(v) = saved_chrome {
+            env::set_var("AGENTWATCHER_CHROME_BRIDGE_FILE", v);
+        }
+        if let Some(v) = saved_gemini {
+            env::set_var("AGENTWATCHER_GEMINI_BRIDGE_FILE", v);
+        }
     }
 }

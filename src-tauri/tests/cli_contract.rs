@@ -512,3 +512,140 @@ fn json_gemini_usage_and_flow_usage_emit_envelopes() {
 
     let _ = std::fs::remove_dir_all(&usage_dir);
 }
+
+#[test]
+fn json_gemini_status_auto_starts_cli_bridge_and_reuses_across_different_temp_dirs() {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tungstenite::{accept, Message};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock chrome ws");
+    let port = listener.local_addr().unwrap().port();
+    let ws_url = format!("ws://127.0.0.1:{port}/devtools/browser/auto-bridge-test");
+    let stop = Arc::new(AtomicBool::new(false));
+    let handshakes = Arc::new(AtomicUsize::new(0));
+    let _ = listener.set_nonblocking(true);
+
+    let stop_srv = stop.clone();
+    let hs_srv = handshakes.clone();
+    let srv = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let stop_c = stop_srv.clone();
+                    let hs_c = hs_srv.clone();
+                    std::thread::spawn(move || {
+                        let Ok(mut ws) = accept(stream) else { return };
+                        hs_c.fetch_add(1, Ordering::Relaxed);
+                        let _ = ws
+                            .get_ref()
+                            .set_read_timeout(Some(Duration::from_millis(200)));
+                        while !stop_c.load(Ordering::Relaxed) {
+                            let msg = match ws.read() {
+                                Ok(m) => m,
+                                Err(tungstenite::Error::Io(e))
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock
+                                            | std::io::ErrorKind::TimedOut
+                                    ) =>
+                                {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            };
+                            let Message::Text(text) = msg else { continue };
+                            let Ok(req) = serde_json::from_str::<serde_json::Value>(text.as_str())
+                            else {
+                                continue;
+                            };
+                            let id = req.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                            let result = match method {
+                                "Browser.getVersion" => {
+                                    serde_json::json!({ "product": "Chrome/159.0.auto-bridge" })
+                                }
+                                "Target.getTargets" => serde_json::json!({ "targetInfos": [] }),
+                                _ => serde_json::json!({}),
+                            };
+                            let resp = serde_json::json!({ "id": id, "result": result });
+                            if ws.send(Message::text(resp.to_string())).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    });
+
+    let root = std::env::temp_dir().join(format!("awc-auto-bridge-{}", uuid::Uuid::new_v4()));
+    let appdata = root.join("localappdata");
+    let home = root.join("home");
+    let temp_a = root.join("temp-host-a");
+    let temp_b = root.join("temp-orca-b");
+    std::fs::create_dir_all(&appdata).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&temp_a).unwrap();
+    std::fs::create_dir_all(&temp_b).unwrap();
+
+    let run_with_temp = |args: &[&str], temp_dir: &std::path::Path| -> (serde_json::Value, Option<i32>) {
+        let output = Command::new(env!("CARGO_BIN_EXE_agentwatcher-cli"))
+            .env_remove("AGENTWATCHER_CHROME_BRIDGE_FILE")
+            .env_remove("AGENTWATCHER_GEMINI_BRIDGE_FILE")
+            .env_remove("AGENTWATCHER_NO_AUTO_BRIDGE")
+            .env("LOCALAPPDATA", &appdata)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("TEMP", temp_dir)
+            .env("TMP", temp_dir)
+            .env("AGENTWATCHER_CHROME_WS", &ws_url)
+            .args(args)
+            .output()
+            .expect("spawn agentwatcher-cli");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let parsed = serde_json::from_str(stdout.trim())
+            .unwrap_or(serde_json::Value::String(stdout));
+        (parsed, output.status.code())
+    };
+
+    // 1. First call with NO desktop app & NO bridge running auto-starts persistent CLI relay!
+    let (env1, code1) = run_with_temp(&["--format", "json", "gemini", "status"], &temp_a);
+    assert_eq!(code1, Some(0), "first gemini status must succeed: {env1}");
+    assert_eq!(env1["ok"], true);
+    assert_eq!(
+        env1["data"]["endpointSource"],
+        "bridge(ws-endpoint)",
+        "CLI must auto-start persistent relay instead of ephemeral direct connect"
+    );
+    assert_eq!(
+        handshakes.load(Ordering::Relaxed),
+        1,
+        "exactly one Chrome WebSocket handshake on initial auto-start"
+    );
+
+    // 2. Second call from a different host with an isolated TEMP dir (simulating Orca) reuses the
+    //    EXACT SAME relay via shared LOCALAPPDATA bridge.json with ZERO extra Chrome handshakes!
+    let (env2, code2) = run_with_temp(&["--format", "json", "gemini", "status"], &temp_b);
+    assert_eq!(code2, Some(0), "second gemini status must succeed: {env2}");
+    assert_eq!(env2["ok"], true);
+    assert_eq!(env2["data"]["endpointSource"], "bridge(ws-endpoint)");
+    assert_eq!(
+        handshakes.load(Ordering::Relaxed),
+        1,
+        "second host with different TEMP must reuse existing relay (0 extra Chrome handshakes!)"
+    );
+
+    // 3. Clean disconnect shuts down the auto-started relay daemon cleanly.
+    let (disc, disc_code) = run_with_temp(&["--format", "json", "gemini", "disconnect"], &temp_b);
+    assert_eq!(disc_code, Some(0), "disconnect succeeds: {disc}");
+    assert_eq!(disc["data"]["wasRunning"], true);
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv.join();
+    let _ = std::fs::remove_dir_all(&root);
+}
